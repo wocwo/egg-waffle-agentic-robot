@@ -36,6 +36,7 @@ class StageSubAgent(ABC):
         memory: RecoveryMemory | None = None,
         use_learned_policy: bool = False,
         policy_runner: Any = None,
+        policy_runners: dict[str, Any] | None = None,
     ) -> None:
         self.robot = robot
         self.executor = executor or PrimitiveExecutor(robot)
@@ -43,6 +44,11 @@ class StageSubAgent(ABC):
         self.memory = memory
         self.use_learned_policy = bool(use_learned_policy)
         self.policy_runner = policy_runner or self.executor.policy_runner
+        # Stage 3 owns three skill policies; mapping by skill id avoids the
+        # common bug of running the wrong ONNX bundle for the wrong stage.
+        self.policy_runners: dict[str, Any] = dict(policy_runners or {})
+        if self.policy_runner is not None and hasattr(self.policy_runner, "policy_id"):
+            self.policy_runners.setdefault(str(self.policy_runner.policy_id), self.policy_runner)
         self.prompt = self._load_prompt()
 
     def _load_prompt(self) -> dict[str, Any]:
@@ -105,9 +111,20 @@ class StageSubAgent(ABC):
         return decision.to_dict()
 
     def _run_learned(self, stage: int) -> dict[str, Any] | None:
-        if not self.use_learned_policy or self.policy_runner is None:
+        if not self.use_learned_policy:
             return None
-        return self.executor.run_policy_episode(stage, max_steps=30)
+        outputs: dict[str, Any] = {}
+        for skill_id in self.skill_ids:
+            runner = self.policy_runners.get(skill_id)
+            if runner is None and len(self.skill_ids) == 1:
+                runner = self.policy_runner
+            if runner is None:
+                continue
+            self.executor.policy_runner = runner
+            outputs[skill_id] = self.executor.run_policy_episode(stage, max_steps=30)
+        if not outputs:
+            return None
+        return outputs
 
     @abstractmethod
     def run(self, world: WorldState, *, visual_qc: bool = False) -> StageResult:

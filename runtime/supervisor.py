@@ -16,6 +16,7 @@ from typing import Any, Callable
 from hal import spec
 from hal.base_robot import BaseRobot
 from runtime.order_service import OrderRequest, OrderService, QueuedOrder, SubmitResult
+from runtime.primitives import PrimitiveExecutor
 from runtime.recovery_memory import RecoveryMemory
 from runtime.safety_reflex import SafetyReflex
 from runtime.types import (
@@ -87,14 +88,17 @@ class Supervisor:
         self.vlm = vlm_client if vlm_client is not None else VLMClient(config={}, brain_mode="rule")
         self.world = WorldState()
         self._provided_stages = stages
+        # One shared executor + SafetyReflex + history across stages. Stage
+        # agents remain logically isolated; they do not communicate.
+        self.executor = PrimitiveExecutor(robot, safety=self.safety)
         self.stage2: StageSubAgent = (stages or {}).get(2) or Stage2FetchAgent(
-            robot, vlm_client=self.vlm, memory=self.memory
+            robot, executor=self.executor, vlm_client=self.vlm, memory=self.memory
         )
         self.stage3: StageSubAgent = (stages or {}).get(3) or Stage3CookAgent(
-            robot, vlm_client=self.vlm, memory=self.memory
+            robot, executor=self.executor, vlm_client=self.vlm, memory=self.memory
         )
         self.stage4: StageSubAgent = (stages or {}).get(4) or Stage4PackAgent(
-            robot, vlm_client=self.vlm, memory=self.memory
+            robot, executor=self.executor, vlm_client=self.vlm, memory=self.memory
         )
         self.active_order: QueuedOrder | None = None
         self.waiting_pickup: dict[str, dict[str, Any]] = {}
@@ -224,6 +228,8 @@ class Supervisor:
         stages: list[int] = []
         retries = 0
         rollbacks = 0
+        self.safety.reset(SafetyMode.FREE_MOVE)
+        self.executor.reset_history()
         order_number = request.order_number or self._next_order_number()
 
         # Stage 1: deterministic, zero LLM.
