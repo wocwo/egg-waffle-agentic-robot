@@ -1,16 +1,45 @@
-# CPU test container
+# GPU / Isaac Lab container
 
-```bash
-docker build -f docker/Dockerfile -t egg-waffle-agentic-robot:cpu .
-docker run --rm -v "$PWD/artifacts:/app/artifacts" egg-waffle-agentic-robot:cpu
+`docker/Dockerfile` targets **Isaac Lab 2.1.0 + Isaac Sim 5.1.0 + CUDA 12.x**:
+
+```text
+nvcr.io/nvidia/isaac-lab:2.1.0
 ```
 
-The default command runs the exact local acceptance lane:
+## Build
 
 ```bash
-bash scripts/run_local_ci.sh
+docker build -f docker/Dockerfile -t egg-waffle-g1d:isaac5.1 .
 ```
 
-This image intentionally contains no CUDA, Isaac Lab, Omniverse or RTX
-components. Use the remote GPU image and `scripts/run_remote_pipeline.sh` for
-training. The offline 3D renderer uses PIL and FFmpeg, never the RTX viewport.
+If the NGC tag is not reachable, mirror it internally:
+
+```bash
+docker build -f docker/Dockerfile \
+  --build-arg ISAAC_LAB_IMAGE=<internal-mirror>/isaac-lab:2.1.0 \
+  -t egg-waffle-g1d:isaac5.1 .
+```
+
+The build verifies `import isaaclab` and `import torch`; CUDA is checked by the
+runtime smoke because Docker build hosts normally have no GPU device.
+
+## Run
+
+```bash
+docker run --gpus all --rm -it \
+  -e EGG_WAFFLE_ASSETS_ROOT=/workspace \
+  -v /data/unitree_ros:/workspace/assets/unitree_ros:ro \
+  -v /data/h-map:/workspace/Tasks:ro \
+  -v "$PWD/artifacts:/app/artifacts" \
+  egg-waffle-g1d:isaac5.1
+```
+
+Default command:
+
+```bash
+bash scripts/smoke_test_gpu.sh --gpus 1 --num-envs 4
+```
+
+It refuses to run without CUDA, Isaac Lab, the G1-D task registration, visible
+GPUs, or a valid Clean Reset F/T reading. Local CPU CI should use the host
+Python/venv (`bash scripts/run_local_ci.sh`), not this image.

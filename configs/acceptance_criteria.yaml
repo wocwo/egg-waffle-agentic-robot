@@ -8,14 +8,14 @@ gates:
       - "S1-3:bimanual_flip"
       - "S1-4:demold_waffle"
       - "S1-5:bimanual_box_pack"
-    obs_dim: 62
-    history_shape: [16, 50]
-    action_dim: 16
+    obs_dim: 72
+    history_shape: [16, 63]
+    action_dim: 19
     onnx_providers: ["CPUExecutionProvider"]
     allow_nan: false
     require_meta_json: true
   gate2_safety_and_fsm:
-    free_move_trigger_n: 25.0
+    free_move_trigger_n: 20.0
     free_move_clear_n: 2.0
     free_move_retreat_m: [0.03, 0.05]
     hard_fault_trigger_n: 95.0

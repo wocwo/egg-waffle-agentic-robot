@@ -48,9 +48,11 @@ class BaseTaskEnv:
         self.gravity_enabled = True
         self._step_count = 0
         self._t = 0.0
-        self._q = np.zeros(spec.NUM_ARM_JOINTS, dtype=np.float64)
-        self._dq = np.zeros(spec.NUM_ARM_JOINTS, dtype=np.float64)
+        self._q = np.zeros(spec.NUM_JOINTS, dtype=np.float64)
+        self._dq = np.zeros(spec.NUM_JOINTS, dtype=np.float64)
         self._gripper = np.ones(2, dtype=np.float64)
+        self._q[spec.LEFT_GRIPPER_INDEX] = 1.0
+        self._q[spec.RIGHT_GRIPPER_INDEX] = 1.0
         self._ee_force = np.zeros(6, dtype=np.float64)
         self._tilt_deg = 0.0
         self._torso_yaw = 0.0
@@ -71,6 +73,8 @@ class BaseTaskEnv:
         self._q[:] = 0.0
         self._dq[:] = 0.0
         self._gripper[:] = 1.0
+        self._q[spec.LEFT_GRIPPER_INDEX] = 1.0
+        self._q[spec.RIGHT_GRIPPER_INDEX] = 1.0
         self._ee_force[:] = 0.0
         self._tilt_deg = 0.0
         self._stage_progress = 0.0
@@ -91,21 +95,22 @@ class BaseTaskEnv:
     # ------------------------------------------------------------------
     def _physics_step(self, action: np.ndarray, *, settle: bool = False) -> None:
         a = spec.clip_action(action)
-        self._q = np.clip(self._q + 0.015 * a[:14], -1.4, 1.4)
-        self._dq = 0.75 * self._dq + 0.25 * a[:14]
-        self._gripper = np.clip((a[14:16] + 1.0) / 2.0, 0.0, 1.0)
-        self._torso_yaw = float(np.clip(self._torso_yaw + 0.002 * a[13], -1.65, 1.65))
+        self._q = np.clip(self._q + 0.015 * a, -1.4, 1.4)
+        self._dq = 0.75 * self._dq + 0.25 * a
+        self._gripper = np.clip((a[list(spec.GRIPPER_ACTION_INDICES)] + 1.0) / 2.0, 0.0, 1.0)
+        self._q[spec.LEFT_GRIPPER_INDEX:spec.RIGHT_GRIPPER_INDEX + 1] = self._gripper
+        self._torso_yaw = float(self._q[spec.TORSO_YAW_ACTION_INDEX])
         if not settle:
             self._t += 1.0 / 100.0
             self._stage_progress = min(1.0, self._stage_progress + 0.003 + 0.002 * np.linalg.norm(a[:14]))
         self._stage_gate = self._stage_progress >= 0.55
         self._success = self._stage_progress >= 0.999
         # A toy contact model: contact only when the right tool is driven down.
-        if a[9] < -0.4 and not settle:
-            self._ee_force[3:6] = np.array([0.0, 0.0, 12.0 + 10.0 * abs(float(a[9]))])
+        if a[spec.RIGHT_ARM_SLICE.start + 6] < -0.4 and not settle:
+            self._ee_force[3:6] = np.array([0.0, 0.0, 12.0 + 10.0 * abs(float(a[spec.RIGHT_ARM_SLICE.start + 6]))])
         else:
             self._ee_force *= 0.5
-        self._tilt_deg = float(np.degrees(abs(self._torso_yaw) * 0.02 + 0.5 * abs(float(a[10]))))
+        self._tilt_deg = float(np.degrees(abs(self._q[spec.TORSO_PITCH_ACTION_INDEX]) * 0.05 + 0.5 * abs(float(a[10]))))
         self._ee_force[:3] *= 0.5
 
     def step(self, action: np.ndarray) -> tuple[np.ndarray, float, bool, bool, dict[str, Any]]:
@@ -146,17 +151,23 @@ class BaseTaskEnv:
             gripper_state=self._gripper,
         )
 
+    def _dr_value(self, key: str, default: float) -> float:
+        value = self.dr.get(key, default)
+        if isinstance(value, (list, tuple)) and len(value) == 2:
+            return float(self.rng.uniform(float(value[0]), float(value[1])))
+        return float(value)
+
     def privileged_state(self) -> np.ndarray:
         """Critic-only physics: damping, friction, mass, radial force, internal force."""
         base = np.array(
             [
                 self._tilt_deg / 45.0,
                 float(np.linalg.norm(self._ee_force[3:6])) / 100.0,
-                float(self.dr.get("cup_mass_kg", 0.12)),
-                float(self.dr.get("friction_static", 0.7)),
-                float(self.dr.get("joint_damping", 0.3)),
-                float(self.dr.get("radial_waste_force_n", 0.0)),
-                float(self.dr.get("dual_arm_internal_force_n", 0.0)),
+                self._dr_value("cup_mass_kg", 0.12),
+                self._dr_value("friction_static", 0.7),
+                self._dr_value("joint_damping", 0.3),
+                self._dr_value("radial_waste_force_n", 0.0),
+                self._dr_value("dual_arm_internal_force_n", 0.0),
             ],
             dtype=np.float32,
         )

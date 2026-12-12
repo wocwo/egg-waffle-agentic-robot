@@ -77,7 +77,7 @@ def test_order_service_5s_debounce_and_3s_dispatch() -> None:
 def test_product_drop_forces_dispose_and_restarts_stage2(tmp_path: Path) -> None:
     robot = MockRobot()
     memory = RecoveryMemory(tmp_path / "rollback.jsonl")
-    supervisor = Supervisor(robot, memory=memory)
+    supervisor = Supervisor.for_mock(robot, memory=memory)
     robot.inject_fault("product_dropped", count=1)
 
     result = supervisor.process_order(OrderRequest("DROP-1"), now=0.0)
@@ -85,9 +85,9 @@ def test_product_drop_forces_dispose_and_restarts_stage2(tmp_path: Path) -> None
     assert result.success is True
     assert result.rollbacks == 1
     assert result.stages_visited == [1, 2, 3, 4, 2, 3, 4, 5]
-    assert robot.stats.disposed_waste == 1
+    assert supervisor.station_services.disposed_waste == 1
     assert robot.stats.drops == 1
-    assert robot.completed_orders == ["DROP-1"]
+    assert supervisor.station_services.completed_orders == ["DROP-1"]
 
     events = [entry["event"] for entry in memory.entries()]
     assert "rollback_to_stage2" in events
@@ -99,7 +99,7 @@ def test_product_drop_forces_dispose_and_restarts_stage2(tmp_path: Path) -> None
 def test_two_consecutive_failures_pause_and_alert_human(tmp_path: Path) -> None:
     robot = MockRobot()
     memory = RecoveryMemory(tmp_path / "pause.jsonl")
-    supervisor = Supervisor(robot, memory=memory)
+    supervisor = Supervisor.for_mock(robot, memory=memory)
     robot.inject_fault("product_dropped", count=2)
 
     result = supervisor.process_order(OrderRequest("DROP-2"), now=0.0)
@@ -115,7 +115,7 @@ def test_two_consecutive_failures_pause_and_alert_human(tmp_path: Path) -> None:
     assert supervisor.human_alert is not None
     assert supervisor.human_alert["code"] == "consecutive_failures_2"
     assert supervisor.human_alert["severity"] == "critical"
-    assert robot.stats.disposed_waste == 2
+    assert supervisor.station_services.disposed_waste == 2
 
     records = [json.loads(line) for line in memory.path.read_text(encoding="utf-8").splitlines()]
     assert any(record["event"] == "paused_for_human" for record in records)

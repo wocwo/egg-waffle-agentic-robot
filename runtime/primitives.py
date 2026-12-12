@@ -161,7 +161,8 @@ class PrimitiveExecutor:
         if decision.status == "BLOCKED_BY_CONTACT":
             # Replace the learned action with the verified compliant direction.
             compliant = np.zeros(spec.ACTION_DIM, dtype=np.float32)
-            compliant[7:10] = np.asarray(decision.motion_vector, dtype=np.float32)
+            start = spec.RIGHT_ARM_SLICE.start
+            compliant[start:start + 3] = np.asarray(decision.motion_vector, dtype=np.float32)
             action = spec.clip_action(compliant)
         step = self.robot.command_action(action)
         state = self.robot.get_state()

@@ -1,5 +1,21 @@
 # Domain randomization for remote GPU training.
 seed: 20261212
+num_envs: 64
+env_backend: "isaac"          # remote default; local smoke must request mock explicitly
+headless: true
+no_video: true
+isaac:
+  task_id: "EggWaffle-G1-D-v0"
+  scene_usd: "/workspace/Tasks/humanoid/h-map/examples/lab_3x6/assets/scenes/lab_shop.usda"
+  robot_urdf: "/workspace/assets/unitree_ros/robots/g1_d_description/g1_d_with_dex1_1.urdf"
+  default_station: "E1"
+  decimation: 4
+  camera_policy: "disabled_when_no_video"
+curriculum:
+  enabled: true
+  stages: ["reach", "grasp", "carry", "contact_cook", "pack"]
+  promote_success_rate: 0.80
+  window_episodes: 50
 gravity:
   enabled: true                 # HARD RULE: never disable gravity
   magnitude: 9.81

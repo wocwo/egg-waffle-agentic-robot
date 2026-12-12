@@ -24,16 +24,71 @@ import numpy as np
 # ---------------------------------------------------------------------------
 # Contract version
 # ---------------------------------------------------------------------------
-CONTRACT_VERSION = "egg-waffle-contract-v1.0.0"
+CONTRACT_VERSION = "egg-waffle-contract-v2.0.0-g1d19"
 SCHEMA_VERSION = "1.0"
 
 # ---------------------------------------------------------------------------
 # Robot / action dimensions
 # ---------------------------------------------------------------------------
-NUM_ARM_JOINTS = 14           # 7-DoF left arm + 7-DoF right arm
-NUM_GRIPPERS = 2              # left cup fixture, right spatula fixture
-ACTION_DIM = NUM_ARM_JOINTS + NUM_GRIPPERS
-GRIPPER_ACTION_INDICES = (14, 15)
+# Unitree G1-D 19-DoF contract. The order is frozen and must never be reordered:
+# [lift_sync, torso_pitch(Yaw_Joint), torso_yaw(torso_Joint),
+#  left_arm(7), right_arm(7), left_gripper, right_gripper]
+NUM_ARM_JOINTS = 14
+NUM_GRIPPERS = 2
+NUM_JOINTS = 19
+ACTION_DIM = NUM_JOINTS
+LIFT_ACTION_INDEX = 0
+TORSO_PITCH_ACTION_INDEX = 1
+TORSO_YAW_ACTION_INDEX = 2
+LEFT_ARM_SLICE = slice(3, 10)
+RIGHT_ARM_SLICE = slice(10, 17)
+GRIPPER_ACTION_INDICES = (17, 18)
+LEFT_GRIPPER_INDEX = 17
+RIGHT_GRIPPER_INDEX = 18
+ACTION_NAMES = (
+    "lift_sync",
+    "torso_pitch",
+    "torso_yaw",
+    "left_shoulder_pitch",
+    "left_shoulder_roll",
+    "left_shoulder_yaw",
+    "left_elbow",
+    "left_wrist_roll",
+    "left_wrist_pitch",
+    "left_wrist_yaw",
+    "right_shoulder_pitch",
+    "right_shoulder_roll",
+    "right_shoulder_yaw",
+    "right_elbow",
+    "right_wrist_roll",
+    "right_wrist_pitch",
+    "right_wrist_yaw",
+    "left_gripper",
+    "right_gripper",
+)
+JOINT_NAMES = ACTION_NAMES
+PHYSICAL_JOINT_NAMES = (
+    "LZ_mt",
+    "LZ_it",
+    "Yaw_Joint",
+    "torso_Joint",
+    "left_shoulder_pitch_joint",
+    "left_shoulder_roll_joint",
+    "left_shoulder_yaw_joint",
+    "left_elbow_joint",
+    "left_wrist_roll_joint",
+    "left_wrist_pitch_joint",
+    "left_wrist_yaw_joint",
+    "right_shoulder_pitch_joint",
+    "right_shoulder_roll_joint",
+    "right_shoulder_yaw_joint",
+    "right_elbow_joint",
+    "right_wrist_roll_joint",
+    "right_wrist_pitch_joint",
+    "right_wrist_yaw_joint",
+    "left_gripper_joint",
+    "right_gripper_joint",
+)
 
 # Normalized policy action in [-1, 1]. The HAL maps the last two channels to
 # gripper opening in [0, 1] (0 closed, 1 open).
@@ -47,34 +102,34 @@ GRIPPER_OPEN_RANGE = (0.0, 1.0)
 # Observation dimensions (flattened, fixed layout)
 # ---------------------------------------------------------------------------
 OBS_LAYOUT: dict[str, tuple[int, int]] = {
-    "joint_pos": (0, 14),
-    "joint_vel": (14, 28),
-    "ee_pose_left": (28, 35),       # xyz + quat (x, y, z, w)
-    "ee_pose_right": (35, 42),
-    "ee_force_left": (42, 45),      # local N
-    "ee_force_right": (45, 48),
-    "torso_yaw": (48, 49),          # rad
-    "target_rel_left": (49, 52),    # local frame, metres
-    "target_rel_right": (52, 55),
-    "stage_onehot": (55, 60),       # stages 1..5
-    "gripper_state": (60, 62),      # normalized 0..1 opening
+    "joint_pos": (0, 19),
+    "joint_vel": (19, 38),
+    "ee_pose_left": (38, 45),       # xyz + quat (x, y, z, w)
+    "ee_pose_right": (45, 52),
+    "ee_force_left": (52, 55),      # local N
+    "ee_force_right": (55, 58),
+    "torso_yaw": (58, 59),          # rad, redundant with joint_pos[2]
+    "target_rel_left": (59, 62),    # local frame, metres
+    "target_rel_right": (62, 65),
+    "stage_onehot": (65, 70),       # stages 1..5
+    "gripper_state": (70, 72),      # normalized 0..1 opening
 }
-OBS_DIM = 62
+OBS_DIM = 72
 NUM_STAGES = 5
 
 # ---------------------------------------------------------------------------
-# 16-step history: (q, dq, action, f_ee) -> (16, 50)
+# 16-step history: (q, dq, action, f_ee) -> (16, 63)
 # ---------------------------------------------------------------------------
 HISTORY_LEN = 16
 HIST_LAYOUT: dict[str, tuple[int, int]] = {
-    "q": (0, 14),
-    "dq": (14, 28),
-    "action": (28, 44),
-    "f_ee": (44, 50),               # 3 left + 3 right, local N
+    "q": (0, 19),
+    "dq": (19, 38),
+    "action": (38, 57),
+    "f_ee": (57, 63),               # 3 left + 3 right, local N
 }
-HIST_DIM = 50
+HIST_DIM = 63
 HISTORY_SHAPE = (HISTORY_LEN, HIST_DIM)
-ACTOR_INPUT_DIM = OBS_DIM + HISTORY_LEN * HIST_DIM  # 862; flattened actor MLP
+ACTOR_INPUT_DIM = OBS_DIM + HISTORY_LEN * HIST_DIM  # 1080; flattened actor MLP
 CRITIC_PRIVILEGED_DIM = 20
 
 # ---------------------------------------------------------------------------
@@ -268,8 +323,8 @@ def make_observation(
 ) -> np.ndarray:
     """Build an observation with the exact :data:`OBS_DIM` layout."""
     obs = zero_observation()
-    joint_pos = np.zeros(14) if joint_pos is None else joint_pos
-    joint_vel = np.zeros(14) if joint_vel is None else joint_vel
+    joint_pos = np.zeros(NUM_JOINTS) if joint_pos is None else joint_pos
+    joint_vel = np.zeros(NUM_JOINTS) if joint_vel is None else joint_vel
     ee_pose_left = np.array([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]) if ee_pose_left is None else ee_pose_left
     ee_pose_right = np.array([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]) if ee_pose_right is None else ee_pose_right
 
@@ -380,6 +435,8 @@ def contract_dict() -> Mapping[str, object]:
         "history_shape": list(HISTORY_SHAPE),
         "hist_layout": {k: list(v) for k, v in HIST_LAYOUT.items()},
         "action_dim": ACTION_DIM,
+        "action_names": list(ACTION_NAMES),
+        "physical_joint_names": list(PHYSICAL_JOINT_NAMES),
         "action_low": ACTION_LOW.tolist(),
         "action_high": ACTION_HIGH.tolist(),
         "skill_ids": list(SKILL_IDS),

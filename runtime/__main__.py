@@ -20,6 +20,7 @@ if __package__ in (None, ""):
 from hal.mock_robot import MockRobot
 from runtime.order_service import OrderRequest
 from runtime.recovery_memory import RecoveryMemory
+from runtime.station_services import MockQualityOracle, MockStationServices
 from runtime.supervisor import Supervisor
 from runtime.vlm_client import VLMClient
 
@@ -37,7 +38,13 @@ def main() -> None:
     if args.drop > 0:
         robot.inject_fault("product_dropped", count=args.drop)
     vlm = VLMClient(args.config, brain_mode=args.brain_mode)
-    supervisor = Supervisor(robot, memory=RecoveryMemory(args.trace), vlm_client=vlm)
+    supervisor = Supervisor(
+        robot,
+        memory=RecoveryMemory(args.trace),
+        vlm_client=vlm,
+        station_services=MockStationServices(),
+        quality_oracle=MockQualityOracle(),
+    )
     results = []
     for idx in range(max(1, args.orders)):
         result = supervisor.process_order(OrderRequest(f"DEMO-{idx + 1:03d}"), now=float(idx))

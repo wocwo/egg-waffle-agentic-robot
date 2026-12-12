@@ -27,7 +27,6 @@ class RobotState:
     torso_yaw: float = 0.0
     held_items: dict[str, str] = field(default_factory=dict)
     estop: bool = False
-    stage: int = 1
     battery_pct: float = 100.0
     timestamp_s: float = 0.0
 
@@ -41,7 +40,6 @@ class RobotState:
             torso_yaw=float(self.torso_yaw),
             held_items=dict(self.held_items),
             estop=bool(self.estop),
-            stage=int(self.stage),
             battery_pct=float(self.battery_pct),
             timestamp_s=float(self.timestamp_s),
         )
@@ -129,9 +127,6 @@ class BaseRobot(ABC):
 
     def dispose_waste(self) -> HALActionResult:
         return HALActionResult("dispose_waste", False, "not implemented by adapter")
-
-    def call_customer(self, order_number: str) -> HALActionResult:
-        return HALActionResult("call_customer", False, "not implemented by adapter")
 
     def home(self) -> HALActionResult:
         return HALActionResult("home", False, "not implemented by adapter")

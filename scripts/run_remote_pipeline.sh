@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # One-click remote pipeline:
-#   GPU smoke -> 5 parallel skill trainings (one GPU per skill)
-#   -> chained Phase-2 fine-tunes -> Gate 1-3 -> release_bundle.tar.gz
+#   strict GPU smoke -> 5 skill trainings -> Phase-2 chained BC -> GPU gates
+#   -> release_bundle.tar.gz only if the GPU gates pass.
 set -Eeuo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -12,8 +12,56 @@ PYTHON="${PYTHON:-python3}"
 TOTAL_STEPS="${TOTAL_STEPS:-2000000}"
 NUM_ENVS="${NUM_ENVS:-64}"
 ROLLOUT_STEPS="${ROLLOUT_STEPS:-128}"
+FINETUNE_STEPS="${FINETUNE_STEPS:-500}"
+GPUS="${GPUS:-5}"
 OUT="${OUT:-artifacts}"
 SKIP_SMOKE="${SKIP_SMOKE:-0}"
+ISAAC_RUNTIME="${ISAAC_RUNTIME:-runtime.isaac_runtime:build_runtime}"
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --gpus) GPUS="$2"; shift 2 ;;
+    --total-steps) TOTAL_STEPS="$2"; shift 2 ;;
+    --num-envs) NUM_ENVS="$2"; shift 2 ;;
+    --isaac-runtime) ISAAC_RUNTIME="$2"; shift 2 ;;
+    *) echo "unknown argument: $1" >&2; exit 2 ;;
+  esac
+done
+
+if (( GPUS < 1 )); then
+  echo "--gpus must be >= 1" >&2
+  exit 2
+fi
+if [[ -z "$ISAAC_RUNTIME" ]]; then
+  echo "ERROR: gpu_isaac Gate 2/3 requires --isaac-runtime module:factory" >&2
+  echo "Set ISAAC_RUNTIME or pass --isaac-runtime; refusing fake release gate." >&2
+  exit 5
+fi
+if [[ "$ISAAC_RUNTIME" == "runtime.isaac_runtime:build_runtime" ]]; then
+  for var in EGG_WAFFLE_ENV_FACTORY EGG_WAFFLE_ANNOUNCE_CALLBACK EGG_WAFFLE_COMPLETE_CALLBACK              EGG_WAFFLE_DISPOSE_CALLBACK EGG_WAFFLE_IMAGE_PROVIDER EGG_WAFFLE_FORCE_INJECTOR              EGG_WAFFLE_FAULT_INJECTOR; do
+    if [[ -z "${!var:-}" ]]; then
+      echo "ERROR: built-in Isaac runtime missing $var" >&2
+      exit 5
+    fi
+  done
+fi
+
+if ! command -v nvidia-smi >/dev/null 2>&1; then
+  echo "ERROR: nvidia-smi missing; remote pipeline is GPU-only" >&2
+  exit 2
+fi
+available=$(nvidia-smi -L | wc -l | tr -d ' ')
+if (( available < GPUS )); then
+  echo "ERROR: ${available} GPUs visible, ${GPUS} requested" >&2
+  exit 2
+fi
+"$PYTHON" - <<'PY'
+import torch
+assert torch.cuda.is_available(), "CUDA unavailable"
+import isaaclab  # noqa: F401
+print("preflight: CUDA + isaaclab OK")
+PY
+
 SKILLS=(
   "S1-1:grasp_carry_cup"
   "S1-2:pour_and_return"
@@ -33,69 +81,109 @@ mkdir -p "$OUT/logs" "$OUT/policies" "$OUT/chained" "$OUT/acceptance"
 on_error() {
   local code=$?
   echo "REMOTE PIPELINE FAILED (exit $code) at line ${BASH_LINENO[0]}" >&2
-  find "$OUT/logs" -type f -maxdepth 1 -print -exec tail -n 30 {} \; >&2 || true
+  find "$OUT/logs" -maxdepth 1 -type f -print -exec tail -n 30 {} \; >&2 || true
   exit "$code"
 }
 trap on_error ERR
 
 echo "=============================================================="
-echo " remote pipeline"
-echo " total_steps/skill: $TOTAL_STEPS | envs: $NUM_ENVS | rollout: $ROLLOUT_STEPS"
+echo " G1-D remote pipeline"
+echo " steps/skill: $TOTAL_STEPS | envs: $NUM_ENVS | GPUs: $GPUS"
+echo " isaac runtime: $ISAAC_RUNTIME"
 echo "=============================================================="
 
 if [[ "$SKIP_SMOKE" != "1" ]]; then
-  echo "[0/4] 30s GPU smoke (4 envs)"
-  bash scripts/smoke_test_gpu.sh 2>&1 | tee "$OUT/logs/smoke.log"
+  echo "[0/5] strict 30s GPU smoke"
+  bash scripts/smoke_test_gpu.sh --gpus "$GPUS" --skill "${SKILLS[0]}" --num-envs 4 \
+    2>&1 | tee "$OUT/logs/smoke.log"
 else
-  echo "[0/4] smoke skipped by SKIP_SMOKE=1"
+  echo "[0/5] smoke skipped by SKIP_SMOKE=1 (not release-safe)"
 fi
 
-echo "[1/4] 5 cards in parallel: one skill per GPU"
-pids=()
-for i in "${!SKILLS[@]}"; do
-  skill="${SKILLS[$i]}"
-  log="$OUT/logs/train_${DIRS[$i]}.log"
-  echo "  GPU $i -> $skill"
-  CUDA_VISIBLE_DEVICES="$i" "$PYTHON" -m train.train_skill \
-    --skill "$skill" \
-    --output-dir "$OUT/policies" \
-    --total-steps "$TOTAL_STEPS" \
-    --num-envs "$NUM_ENVS" \
-    --rollout-steps "$ROLLOUT_STEPS" \
-    >"$log" 2>&1 &
-  pids+=("$!")
-done
-failed=0
-for i in "${!pids[@]}"; do
-  if ! wait "${pids[$i]}"; then
-    echo "training failed: ${SKILLS[$i]}; see $OUT/logs/train_${DIRS[$i]}.log" >&2
-    failed=1
+echo "[1/5] training 5 skills"
+if (( GPUS >= 5 )); then
+  pids=()
+  for i in "${!SKILLS[@]}"; do
+    skill="${SKILLS[$i]}"
+    gpu="$i"
+    log="$OUT/logs/train_${DIRS[$i]}.log"
+    echo "  skill ${SKILLS[$i]} -> CUDA_VISIBLE_DEVICES=$gpu"
+    CUDA_VISIBLE_DEVICES="$gpu" "$PYTHON" -m train.train_skill \
+      --skill "$skill" \
+      --env-backend isaac \
+      --headless \
+      --no-video \
+      --output-dir "$OUT/policies" \
+      --total-steps "$TOTAL_STEPS" \
+      --num-envs "$NUM_ENVS" \
+      --rollout-steps "$ROLLOUT_STEPS" \
+      >"$log" 2>&1 &
+    pids+=("$!")
+  done
+  failed=0
+  for i in "${!pids[@]}"; do
+    if ! wait "${pids[$i]}"; then
+      echo "training failed: ${SKILLS[$i]}; see $OUT/logs/train_${DIRS[$i]}.log" >&2
+      failed=1
+    fi
+  done
+  if [[ "$failed" -ne 0 ]]; then
+    exit 4
   fi
-done
-if [[ "$failed" -ne 0 ]]; then
-  exit 4
+else
+  # Single-card / few-card fallback: sequential skills, no OOM race.
+  for i in "${!SKILLS[@]}"; do
+    skill="${SKILLS[$i]}"
+    gpu=$(( i % GPUS ))
+    log="$OUT/logs/train_${DIRS[$i]}.log"
+    echo "  skill ${SKILLS[$i]} -> CUDA_VISIBLE_DEVICES=$gpu (sequential, ${GPUS} GPU(s))"
+    CUDA_VISIBLE_DEVICES="$gpu" "$PYTHON" -m train.train_skill \
+      --skill "$skill" \
+      --env-backend isaac \
+      --headless \
+      --no-video \
+      --output-dir "$OUT/policies" \
+      --total-steps "$TOTAL_STEPS" \
+      --num-envs "$NUM_ENVS" \
+      --rollout-steps "$ROLLOUT_STEPS" \
+      >"$log" 2>&1 || {
+        echo "training failed: ${SKILLS[$i]}; see $log" >&2
+        exit 4
+      }
+  done
 fi
 
-echo "[2/4] chained Phase-2 fine-tuning"
+echo "[2/5] Phase-2 chained fine-tuning"
 for ((i = 1; i < ${#SKILLS[@]}; i++)); do
   upstream="${DIRS[$((i - 1))]}"
   downstream="${DIRS[$i]}"
-  echo "  $upstream -> ${SKILLS[$i]}"
   "$PYTHON" -m train.finetune_chained \
     --handoff "$OUT/policies/$upstream/handoff_buffer.npz" \
     --skill "${SKILLS[$i]}" \
     --init-from "$OUT/policies/$upstream/policy_state.pt" \
     --output-dir "$OUT/chained" \
-    --steps "${FINETUNE_STEPS:-500}" \
+    --env-backend isaac --headless --no-video \
+    --steps "$FINETUNE_STEPS" \
     --only-success \
     2>&1 | tee "$OUT/logs/finetune_${downstream}.log"
 done
 
-echo "[3/4] Gate 1/2/3 acceptance"
-"$PYTHON" eval/eval_gates.py --output-dir "$OUT/acceptance" \
+echo "[3/5] GPU Gate 1/2/3 (release-eligible only)"
+"$PYTHON" eval/eval_gates.py \
+  --mode gpu_isaac \
+  --policy-root "$OUT/policies" \
+  --output-dir "$OUT/acceptance" \
+  --isaac-runtime "$ISAAC_RUNTIME" \
   2>&1 | tee "$OUT/logs/eval_gates.log"
+"$PYTHON" - "$OUT/acceptance/gate_report.json" <<'PY'
+import json, sys
+r = json.load(open(sys.argv[1]))
+if not r.get("passed") or not r.get("release_eligible"):
+    raise SystemExit("gate report is not release-eligible")
+print("GPU GATES: PASS")
+PY
 
-echo "[4/4] package release bundle"
+echo "[4/5] package release bundle"
 BUNDLE="$ROOT/release_bundle.tar.gz"
 rm -f "$BUNDLE"
 "$PYTHON" - "$OUT" "$BUNDLE" <<'PY'
@@ -115,6 +203,7 @@ except Exception:
 manifest = {
     "created_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     "git_commit": commit,
+    "mode": "gpu_isaac",
     "skills": [
         "S1-1:grasp_carry_cup",
         "S1-2:pour_and_return",

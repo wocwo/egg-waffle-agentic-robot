@@ -15,7 +15,7 @@ from runtime.types import OrderStatus, Stage
 def test_full_mock_order_stage1_to_stage5_and_reset(tmp_path: Path) -> None:
     robot = MockRobot()
     trace = tmp_path / "paeb_trace.jsonl"
-    supervisor = Supervisor(robot, memory=RecoveryMemory(trace))
+    supervisor = Supervisor.for_mock(robot, memory=RecoveryMemory(trace))
 
     result = supervisor.process_order(
         OrderRequest(order_id="ORDER-001", items=["egg_waffle"], customer_name="tester"),
@@ -30,14 +30,13 @@ def test_full_mock_order_stage1_to_stage5_and_reset(tmp_path: Path) -> None:
 
     # Stage 5 deterministic pickup completed and the station reset.
     state = robot.get_state()
-    assert state.stage == 1
     assert state.held_items == {}
     assert supervisor.world.stage is Stage.STAGE1_INTAKE
     assert supervisor.world.status is OrderStatus.COMPLETED
     assert supervisor.world.order_id is None
     assert supervisor.world.consecutive_failures == 0
-    assert robot.completed_orders == ["ORDER-001"]
-    assert robot.stats.announcements == 1
+    assert supervisor.station_services.completed_orders == ["ORDER-001"]
+    assert len(supervisor.station_services.announcements) == 1
     assert supervisor.orders.pending == 0
 
     assert trace.exists()
@@ -65,22 +64,21 @@ def test_full_mock_order_stage1_to_stage5_and_reset(tmp_path: Path) -> None:
 def test_unclaimed_60s_reminder_and_pickup_reset(tmp_path: Path) -> None:
     robot = MockRobot()
     trace = tmp_path / "pickup.jsonl"
-    supervisor = Supervisor(robot, memory=RecoveryMemory(trace), auto_pickup=False)
+    supervisor = Supervisor.for_mock(robot, memory=RecoveryMemory(trace), auto_pickup=False)
 
     result = supervisor.process_order(OrderRequest("ORDER-060"), now=0.0, auto_pickup=False)
     assert result is not None
     assert result.success is False
     assert result.status is OrderStatus.WAITING_PICKUP
     assert supervisor.world.stage is Stage.STAGE5_SERVE
-    assert robot.stats.announcements == 1
+    assert len(supervisor.station_services.announcements) == 1
 
     supervisor.tick(now=61.0)
-    assert robot.stats.announcements == 2
+    assert len(supervisor.station_services.announcements) == 2
     assert any(alert["code"] == "unclaimed_60s" for alert in supervisor.world.alerts)
     assert any(entry["event"] == "unclaimed_60s_reminder" for entry in supervisor.memory.entries())
 
     assert supervisor.customer_pickup("ORDER-060", now=62.0) is True
-    assert robot.get_state().stage == 1
     assert supervisor.world.status is OrderStatus.COMPLETED
     assert supervisor.world.order_id is None
     assert any(entry["event"] == "stage_5_pickup" for entry in supervisor.memory.entries())

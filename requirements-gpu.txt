@@ -1,6 +1,19 @@
-# Remote GPU training extras. Install after requirements.txt.
-torch>=2.2
-onnx>=1.15
-tensorboard>=2.15
-# Isaac Lab / ManiSkill are installed separately on the GPU image.
-# Follow the upstream pinned versions for the target server.
+# Remote GPU training extras for Isaac Sim 5.1.0 / Isaac Lab 2.1.0.
+# Install PyTorch from the CUDA 12.x wheel index if the base image does not
+# already pin it. Isaac Sim / Isaac Lab themselves are distributed by NVIDIA,
+# not by PyPI; the GPU image must provide them.
+#
+#   pip install torch==2.5.1 torchvision==0.20.1 --index-url https://download.pytorch.org/whl/cu124
+#   pip install -r requirements-gpu.txt
+torch==2.5.1
+torchvision==0.20.1
+onnx>=1.17
+onnxruntime-gpu==1.20.1
+gymnasium>=1.0
+trimesh>=4.4
+imageio[ffmpeg]>=2.34
+tensorboard>=2.17
+
+# Isaac Sim 5.1.0 + Isaac Lab 2.1.0 are supplied by the NGC image
+# nvcr.io/nvidia/isaac-lab:2.1.0 (or the official internal mirror). Do not
+# replace them with a pip package of a different version.

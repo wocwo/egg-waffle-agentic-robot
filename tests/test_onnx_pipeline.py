@@ -78,3 +78,24 @@ def test_runtime_policy_runner_has_zero_training_frame_dependency() -> None:
     assert proc.returncode == 0, proc.stderr
     assert "torch_loaded=False" in proc.stdout
     assert "train_loaded=False" in proc.stdout
+
+
+def test_torch_export_matches_policy_runner_when_torch_available(tmp_path: Path) -> None:
+    torch = pytest.importorskip("torch")
+    from train.rma_policy import build_torch_policy, export_torch_onnx
+
+    model = build_torch_policy(spec.SKILL_IDS[0], seed=5)
+    model.eval()
+    onnx_path = export_torch_onnx(model, tmp_path / "torch_policy.onnx")
+    runner = PolicyRunner(onnx_path)
+    rng = np.random.default_rng(9)
+    obs = rng.normal(0, 0.1, spec.OBS_DIM).astype(np.float32)
+    hist = rng.normal(0, 0.1, spec.HISTORY_SHAPE).astype(np.float32)
+    with torch.no_grad():
+        expected = model(
+            torch.as_tensor(obs[None, :]),
+            torch.as_tensor(hist[None, :]),
+        ).numpy()[0]
+    actual = runner.run(obs, hist)
+    np.testing.assert_allclose(actual, expected, atol=1e-4, rtol=1e-4)
+    assert runner.meta["backend"] == "torch"

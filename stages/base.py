@@ -16,8 +16,9 @@ import yaml
 
 from hal import spec
 from hal.base_robot import BaseRobot
-from runtime.primitives import PrimitiveExecutor
+from runtime.primitives import PrimitiveExecutor, SkillExecution
 from runtime.recovery_memory import RecoveryMemory
+from runtime.station_services import QualityOracle
 from runtime.types import ContactDiag, ExecutionReport, SafetyMode, Stage, StageResult, WorldState
 from runtime.vlm_client import VLMDecision, VLMClient
 
@@ -34,6 +35,8 @@ class StageSubAgent(ABC):
         executor: PrimitiveExecutor | None = None,
         vlm_client: VLMClient | None = None,
         memory: RecoveryMemory | None = None,
+        quality_oracle: QualityOracle | None = None,
+        image_provider: Any = None,
         use_learned_policy: bool = False,
         policy_runner: Any = None,
         policy_runners: dict[str, Any] | None = None,
@@ -42,6 +45,8 @@ class StageSubAgent(ABC):
         self.executor = executor or PrimitiveExecutor(robot)
         self.vlm_client = vlm_client
         self.memory = memory
+        self.quality_oracle = quality_oracle
+        self.image_provider = image_provider
         self.use_learned_policy = bool(use_learned_policy)
         self.policy_runner = policy_runner or self.executor.policy_runner
         # Stage 3 owns three skill policies; mapping by skill id avoids the
@@ -93,9 +98,10 @@ class StageSubAgent(ABC):
             return None
         trace = self.memory.tail(12) if self.memory is not None else []
         report.vlm_invoked = True
+        images = self.image_provider(world) if self.image_provider is not None else None
         decision: VLMDecision = self.vlm_client.diagnose(
             report,
-            images=None,
+            images=images,
             paeb_trace=trace,
             allowed_tools=(self.allowed_tools | {"move_to_safe_corridor", "reobserve"}),
         )
@@ -122,9 +128,25 @@ class StageSubAgent(ABC):
                 continue
             self.executor.policy_runner = runner
             outputs[skill_id] = self.executor.run_policy_episode(stage, max_steps=30)
-        if not outputs:
-            return None
+        if len(outputs) != len(self.skill_ids):
+            raise RuntimeError(
+                f"stage {int(self.stage)} requires ONNX policies for {self.skill_ids}; "
+                f"missing {[s for s in self.skill_ids if s not in outputs]}"
+            )
         return outputs
+
+    def _learned_skill_execution(self, skill_id: str, result: dict[str, Any] | None) -> SkillExecution:
+        if result is None:
+            raise RuntimeError(f"no learned policy result for {skill_id}")
+        safety = result.get("safety") or {}
+        success = bool(int(result.get("steps", 0)) > 0 and not safety.get("emergency_stop", False))
+        return SkillExecution(
+            skill_id=skill_id,
+            success=success,
+            actions=[{"name": "onnx_policy_step", "success": True, "message": "", "data": {"steps": result.get("steps", 0)}}],
+            message="" if success else "onnx_policy_failed",
+            safety=[safety] if safety else [],
+        )
 
     @abstractmethod
     def run(self, world: WorldState, *, visual_qc: bool = False) -> StageResult:

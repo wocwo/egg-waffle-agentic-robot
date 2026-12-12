@@ -66,6 +66,13 @@ def _load_buffers(handoff: str) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.
 def finetune(args: argparse.Namespace) -> dict[str, Any]:
     if not TORCH_AVAILABLE:
         raise SystemExit("PyTorch is required for Phase-2 fine-tuning")
+    if args.env_backend == "isaac":
+        if not torch.cuda.is_available():
+            raise SystemExit("CUDA unavailable: refusing CPU fallback for --env-backend isaac")
+        try:
+            import isaaclab  # noqa: F401
+        except Exception as exc:
+            raise SystemExit(f"isaaclab import failed: {exc}") from exc
     obs, hist, actions, success = _load_buffers(args.handoff)
     if args.only_success and success.any():
         obs, hist, actions = obs[success], hist[success], actions[success]
@@ -108,6 +115,9 @@ def finetune(args: argparse.Namespace) -> dict[str, Any]:
         "steps": int(args.steps),
         "final_bc_loss": last_loss,
         "success_filter": bool(args.only_success),
+        "env_backend": args.env_backend,
+        "headless": bool(args.headless),
+        "no_video": bool(args.no_video),
     }
     meta_path.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
     summary = {
@@ -125,6 +135,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--handoff", required=True, help="npz file or directory of upstream handoff buffers")
     parser.add_argument("--skill", required=True, choices=list(spec.SKILL_IDS))
+    parser.add_argument("--env-backend", choices=["mock", "isaac"], default="isaac")
+    parser.add_argument("--headless", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--no-video", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--output-dir", default="artifacts/policies")
     parser.add_argument("--init-from", default=None, help="optional upstream policy_state.pt")
     parser.add_argument("--steps", type=int, default=500)

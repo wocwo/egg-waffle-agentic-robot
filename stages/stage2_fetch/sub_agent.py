@@ -17,12 +17,15 @@ class Stage2FetchAgent(StageSubAgent):
     def run(self, world: WorldState, *, visual_qc: bool = False) -> StageResult:
         started = time.monotonic()
         order_id = world.order_id or "unknown"
-        self.robot.set_stage(2)
-        skill = self.executor.execute_skill("S1-1:grasp_carry_cup")
         learned = self._run_learned(2)
+        if self.use_learned_policy:
+            skill = self._learned_skill_execution("S1-1:grasp_carry_cup", learned["S1-1:grasp_carry_cup"])
+            cup_held = bool(skill.success)
+        else:
+            skill = self.executor.execute_skill("S1-1:grasp_carry_cup")
+            cup_held = "cup" in self.robot.get_state().held_items.values()
         state = self.robot.get_state()
         contact = self._contact()
-        cup_held = "cup" in state.held_items.values()
         acceptance = {
             "cup_held": bool(cup_held),
             "left_gripper_closed": bool(state.gripper_opening[0] < 0.2),

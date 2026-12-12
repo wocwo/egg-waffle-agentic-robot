@@ -144,7 +144,7 @@ class BaseReward:
             delta = float(np.linalg.norm(a - self._prev_action))
             terms["action_delta"] = cfg.action_delta_limit * max(0.0, delta - cfg.action_delta_limit) ** 2
         self._prev_action = a.copy()
-        q = np.asarray(info.get("joint_positions", np.zeros(spec.NUM_ARM_JOINTS)), dtype=np.float64)
+        q = np.asarray(info.get("joint_positions", np.zeros(spec.NUM_JOINTS)), dtype=np.float64)
         q_norm = np.abs(q) / (np.pi / 2.0)
         violation = np.maximum(0.0, q_norm - (1.0 - cfg.joint_soft_wall_fraction))
         if np.any(violation > 0):

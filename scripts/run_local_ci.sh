@@ -67,6 +67,8 @@ set +e
   tests/test_reflex_and_fsm.py \
   tests/test_full_mock_order.py \
   tests/test_vlm_guardrails.py \
+  tests/test_contract_and_backend.py \
+  tests/test_gate1_trained_onnx.py \
   --junitxml="$ART/pytest.xml" \
   --durations=10 \
   2>&1 | tee "$ART/pytest.log"

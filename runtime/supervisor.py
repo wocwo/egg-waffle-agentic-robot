@@ -19,6 +19,13 @@ from runtime.order_service import OrderRequest, OrderService, QueuedOrder, Submi
 from runtime.primitives import PrimitiveExecutor
 from runtime.recovery_memory import RecoveryMemory
 from runtime.safety_reflex import SafetyReflex
+from runtime.station_services import (
+    MockQualityOracle,
+    MockStationServices,
+    QualityOracle,
+    StationServiceError,
+    StationServices,
+)
 from runtime.types import (
     ContactDiag,
     ExecutionReport,
@@ -74,14 +81,24 @@ class Supervisor:
         memory: RecoveryMemory | None = None,
         vlm_client: VLMClient | None = None,
         safety_reflex: SafetyReflex | None = None,
+        station_services: StationServices | None = None,
+        quality_oracle: QualityOracle | None = None,
+        executor: PrimitiveExecutor | None = None,
         stages: dict[int, StageSubAgent] | None = None,
         clock: Callable[[], float] | None = None,
         auto_pickup: bool = True,
     ) -> None:
+        if station_services is None or quality_oracle is None:
+            raise StationServiceError(
+                "Supervisor requires explicit station_services and quality_oracle; "
+                "mock services must be injected deliberately, never inferred silently"
+            )
         self.robot = robot
         self.orders = order_service if order_service is not None else OrderService()
         self.memory = memory if memory is not None else RecoveryMemory("artifacts/paeb_trace.jsonl")
         self.safety = safety_reflex if safety_reflex is not None else SafetyReflex(SafetyMode.FREE_MOVE)
+        self.station_services = station_services
+        self.quality_oracle = quality_oracle
         self.clock = clock or time.monotonic
         self.auto_pickup = bool(auto_pickup)
         # Rule mode by default: never make a network call in local CI.
@@ -90,15 +107,24 @@ class Supervisor:
         self._provided_stages = stages
         # One shared executor + SafetyReflex + history across stages. Stage
         # agents remain logically isolated; they do not communicate.
-        self.executor = PrimitiveExecutor(robot, safety=self.safety)
+        self.executor = executor or PrimitiveExecutor(robot, safety=self.safety)
+        self.safety = self.executor.safety
         self.stage2: StageSubAgent = (stages or {}).get(2) or Stage2FetchAgent(
             robot, executor=self.executor, vlm_client=self.vlm, memory=self.memory
         )
         self.stage3: StageSubAgent = (stages or {}).get(3) or Stage3CookAgent(
-            robot, executor=self.executor, vlm_client=self.vlm, memory=self.memory
+            robot,
+            executor=self.executor,
+            vlm_client=self.vlm,
+            memory=self.memory,
+            quality_oracle=quality_oracle,
         )
         self.stage4: StageSubAgent = (stages or {}).get(4) or Stage4PackAgent(
-            robot, executor=self.executor, vlm_client=self.vlm, memory=self.memory
+            robot,
+            executor=self.executor,
+            vlm_client=self.vlm,
+            memory=self.memory,
+            quality_oracle=quality_oracle,
         )
         self.active_order: QueuedOrder | None = None
         self.waiting_pickup: dict[str, dict[str, Any]] = {}
@@ -112,6 +138,81 @@ class Supervisor:
     @property
     def now(self) -> float:
         return float(self.clock())
+
+    @classmethod
+    def for_mock(cls, robot: BaseRobot, **kwargs: Any) -> "Supervisor":
+        kwargs.setdefault("station_services", MockStationServices())
+        kwargs.setdefault("quality_oracle", MockQualityOracle())
+        return cls(robot, **kwargs)
+
+    @classmethod
+    def for_isaac(
+        cls,
+        robot: BaseRobot,
+        *,
+        station_services: StationServices,
+        quality_oracle: QualityOracle,
+        policy_root: str,
+        policy_runners: dict[str, Any] | None = None,
+        image_provider: Any = None,
+        vlm_client: VLMClient | None = None,
+        **kwargs: Any,
+    ) -> "Supervisor":
+        """Build learned-policy stage agents for real G1-D execution."""
+        from pathlib import Path
+
+        from runtime.policy_runner import PolicyRunner
+        from stages.stage2_fetch.sub_agent import Stage2FetchAgent
+        from stages.stage3_cook.sub_agent import Stage3CookAgent
+        from stages.stage4_pack.sub_agent import Stage4PackAgent
+
+        runners = dict(policy_runners or {})
+        if not runners:
+            root = Path(policy_root)
+            for skill_id in spec.SKILL_IDS:
+                model = root / skill_id.split(":")[0] / "policy.onnx"
+                if not model.exists():
+                    raise FileNotFoundError(f"missing trained ONNX for {skill_id}: {model}")
+                runners[skill_id] = PolicyRunner(model)
+        safety = kwargs.pop("safety_reflex", None)
+        executor = PrimitiveExecutor(robot, safety=safety)
+        if safety is None:
+            safety = executor.safety
+        kwargs["safety_reflex"] = safety
+        kwargs["executor"] = executor
+        stage2 = Stage2FetchAgent(
+            robot,
+            executor=executor,
+            use_learned_policy=True,
+            policy_runners={skill: runners[skill] for skill in ("S1-1:grasp_carry_cup",)},
+            vlm_client=vlm_client,
+            memory=kwargs.get("memory"),
+        )
+        stage3 = Stage3CookAgent(
+            robot,
+            executor=executor,
+            use_learned_policy=True,
+            policy_runners={
+                skill: runners[skill]
+                for skill in ("S1-2:pour_and_return", "S1-3:bimanual_flip", "S1-4:demold_waffle")
+            },
+            quality_oracle=quality_oracle,
+            image_provider=image_provider,
+            vlm_client=vlm_client,
+            memory=kwargs.get("memory"),
+        )
+        stage4 = Stage4PackAgent(
+            robot,
+            executor=executor,
+            use_learned_policy=True,
+            policy_runners={"S1-5:bimanual_box_pack": runners["S1-5:bimanual_box_pack"]},
+            quality_oracle=quality_oracle,
+            image_provider=image_provider,
+            vlm_client=vlm_client,
+            memory=kwargs.get("memory"),
+        )
+        kwargs["stages"] = {2: stage2, 3: stage3, 4: stage4}
+        return cls(robot, station_services=station_services, quality_oracle=quality_oracle, **kwargs)
 
     @property
     def paused(self) -> bool:
@@ -305,18 +406,10 @@ class Supervisor:
             outcome="running",
             recovered=None,
         )
-        try:
-            result = agent.run(self.world)
-        except Exception as exc:  # fail closed; a stage crash is not a retryable success
-            report = ExecutionReport(
-                order_id=self.world.order_id or "unknown",
-                stage=int(agent.stage),
-                success=False,
-                reason=f"stage_exception:{type(exc).__name__}:{exc}",
-                contact=ContactDiag(),
-                policy_id="exception",
-            )
-            result = StageResult(agent.stage, report, data={"exception": repr(exc)}, retryable=False)
+        # Do not swallow AttributeError/NotImplementedError/TypeError or any
+        # other code-contract error. Business failures are returned as
+        # ExecutionReport, not raised through this boundary.
+        result = agent.run(self.world)
         self.world.update_sensors(
             contact=result.report.contact,
             sensors={
@@ -339,7 +432,6 @@ class Supervisor:
 
     def _stage1_intake(self, request: OrderRequest, order_number: str) -> StageResult:
         """0-LLM deterministic intake: validate, assign number, bind order."""
-        self.robot.set_stage(1)
         valid = bool(request.order_id) and bool(request.items)
         report = ExecutionReport(
             order_id=request.order_id,
@@ -376,8 +468,7 @@ class Supervisor:
         auto_pickup: bool,
     ) -> None:
         """0-LLM deterministic serving: announce, 60 s reminder, 5 s pickup reset."""
-        self.robot.set_stage(5)
-        self.robot.call_customer(order_number)
+        self.station_services.call_customer(order_number)
         ready_at = now
         self.waiting_pickup[request.order_id] = {
             "request": request,
@@ -446,7 +537,7 @@ class Supervisor:
             elapsed = now - float(entry["ready_at"])
             if elapsed >= spec.UNCLAIMED_REMINDER_S and not entry["reminded"]:
                 entry["reminded"] = True
-                self.robot.call_customer(str(entry["order_number"]))
+                self.station_services.call_customer(str(entry["order_number"]))
                 self.world.add_alert(
                     "unclaimed_60s",
                     f"order {entry['order_number']} unclaimed for {elapsed:.0f}s; re-announced",
@@ -468,8 +559,8 @@ class Supervisor:
         quality = list(result.report.quality_flags)
         disposed = False
         if int(result.stage) in (3, 4) and result.report.is_quality_failure:
-            self.robot.dispose_waste()
-            disposed = True
+            disposal = self.station_services.dispose_waste(order_id)
+            disposed = bool(disposal.success)
         self.memory.append(
             "rollback_to_stage2",
             order_id=order_id,
@@ -483,7 +574,6 @@ class Supervisor:
             recovered=False,
         )
         self.world.update(stage=Stage.STAGE2_FETCH, quality_flags=quality)
-        self.robot.set_stage(2)
 
     def _register_failure(self, order_id: str, result: StageResult) -> bool:
         count = int(self.world.consecutive_failures) + 1
@@ -624,7 +714,7 @@ class Supervisor:
         return result
 
     def _reset_after_order(self, order_id: str) -> None:
-        self.robot.complete_order(order_id)
+        self.station_services.complete_order(order_id)
         self.robot.home()
         self.world.update(
             order_id=None,

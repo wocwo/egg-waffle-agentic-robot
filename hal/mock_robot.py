@@ -26,7 +26,6 @@ class MockStats:
     grasps: int = 0
     drops: int = 0
     disposed_waste: int = 0
-    announcements: int = 0
     empty_grasps: int = 0
     overforce_events: int = 0
     hard_faults: int = 0
@@ -36,14 +35,15 @@ class MockStats:
 class MockRobot(BaseRobot):
     """A deterministic 14-DoF dual-arm mock with a 6-axis F/T surrogate."""
 
-    def __init__(self, seed: int = 0, stage: int = 1) -> None:
+    def __init__(self, seed: int = 0) -> None:
         self._rng = np.random.default_rng(seed)
         self._connected = False
-        self._stage = int(stage)
         self._clock = 0.0
-        self._q = np.zeros(14, dtype=np.float64)
-        self._dq = np.zeros(14, dtype=np.float64)
+        self._q = np.zeros(spec.NUM_JOINTS, dtype=np.float64)
+        self._dq = np.zeros(spec.NUM_JOINTS, dtype=np.float64)
         self._gripper = np.array([1.0, 1.0], dtype=np.float64)  # open
+        self._q[spec.LEFT_GRIPPER_INDEX] = 1.0
+        self._q[spec.RIGHT_GRIPPER_INDEX] = 1.0
         self._ee_left = np.array([0.32, -0.30, 1.02, 0.0, 0.0, 0.0, 1.0])
         self._ee_right = np.array([0.38, 0.28, 1.05, 0.0, 0.0, 0.0, 1.0])
         self._torso_yaw = 0.0
@@ -54,8 +54,6 @@ class MockRobot(BaseRobot):
         self._faults: dict[str, deque[Any]] = defaultdict(deque)
         self._fault_log: list[dict[str, Any]] = []
         self.stats = MockStats()
-        self.completed_orders: list[str] = []
-        self.quality_events: list[dict[str, Any]] = []
         self.last_error: str = ""
 
     # ------------------------------------------------------------------
@@ -71,6 +69,8 @@ class MockRobot(BaseRobot):
         self._q[:] = 0.0
         self._dq[:] = 0.0
         self._gripper[:] = 1.0
+        self._q[spec.LEFT_GRIPPER_INDEX] = 1.0
+        self._q[spec.RIGHT_GRIPPER_INDEX] = 1.0
         self._ee_left[:] = [0.32, -0.30, 1.02, 0.0, 0.0, 0.0, 1.0]
         self._ee_right[:] = [0.38, 0.28, 1.05, 0.0, 0.0, 0.0, 1.0]
         self._torso_yaw = 0.0
@@ -80,7 +80,6 @@ class MockRobot(BaseRobot):
         self._estop = False
         self._faults.clear()
         self.stats.resets += 1
-        self._stage = 1
         self._clock += 0.001
         return self.get_state()
 
@@ -100,8 +99,8 @@ class MockRobot(BaseRobot):
         ``overforce``: float newtons (or dict with ``force_n``/``vec``).
         ``tilt``: degrees, applied immediately and persistently.
         ``empty_grasp``: next grasp closes on air.
-        ``quality``: one of undercooked/burnt/damaged, consumed by Stage 3.
         ``product_dropped``: next Stage 4 place drops the box.
+        Food quality defects are injected into MockQualityOracle, not the robot.
         """
         if count < 1:
             raise ValueError("count must be >= 1")
@@ -174,37 +173,30 @@ class MockRobot(BaseRobot):
             torso_yaw=float(self._torso_yaw),
             held_items=dict(self._held),
             estop=bool(self._estop),
-            stage=int(self._stage),
             timestamp_s=float(self._clock),
         )
 
     def get_observation(self, stage: int | None = None) -> np.ndarray:
-        stage = self._stage if stage is None else int(stage)
+        stage = 1 if stage is None else int(stage)
         base = np.zeros(3)
         target_left = np.array([0.32, -0.28, 1.04])  # cup dispenser
         target_right = np.array([0.55, 0.0, 1.02])   # waffle iron
+        q = self._q.copy()
+        q[spec.LEFT_GRIPPER_INDEX] = self._gripper[0]
+        q[spec.RIGHT_GRIPPER_INDEX] = self._gripper[1]
         return spec.make_observation(
-            joint_pos=self._q,
+            joint_pos=q,
             joint_vel=self._dq,
             ee_pose_left=self._ee_left,
             ee_pose_right=self._ee_right,
             ee_force_left=self._force[0:3],
             ee_force_right=self._force[3:6],
-            torso_yaw=self._torso_yaw,
+            torso_yaw=float(q[spec.TORSO_YAW_ACTION_INDEX]),
             target_rel_left=spec.relative_target_local(target_left, self._ee_left[:3], base, self._torso_yaw),
             target_rel_right=spec.relative_target_local(target_right, self._ee_right[:3], base, self._torso_yaw),
             stage=stage,
             gripper_state=self._gripper,
         )
-
-    @property
-    def stage(self) -> int:
-        return self._stage
-
-    def set_stage(self, stage: int) -> None:
-        if not 1 <= int(stage) <= 5:
-            raise ValueError("stage must be 1..5")
-        self._stage = int(stage)
 
     # ------------------------------------------------------------------
     # Low-level action path
@@ -233,12 +225,18 @@ class MockRobot(BaseRobot):
             self.set_contact_force(vec, "right")
             self.stats.overforce_events += 1
 
-        self._q += 0.015 * a[:14]
-        self._dq = 0.7 * self._dq + 0.3 * a[:14]
-        self._gripper = np.clip((a[14:16] + 1.0) / 2.0, 0.0, 1.0)
-        self._ee_left[:3] += 0.002 * a[0:3]
-        self._ee_right[:3] += 0.002 * a[7:10]
-        self._torso_yaw = float(np.clip(self._torso_yaw + 0.001 * a[13], -1.65, 1.65))
+        self._q[0] += 0.01 * a[spec.LIFT_ACTION_INDEX]
+        self._q[1] += 0.02 * a[spec.TORSO_PITCH_ACTION_INDEX]
+        self._q[2] = np.clip(self._q[2] + 0.02 * a[spec.TORSO_YAW_ACTION_INDEX], -1.66, 1.66)
+        self._q[3:10] += 0.015 * a[3:10]
+        self._q[10:17] += 0.015 * a[10:17]
+        self._dq = 0.7 * self._dq + 0.3 * a
+        self._gripper = np.clip((a[list(spec.GRIPPER_ACTION_INDICES)] + 1.0) / 2.0, 0.0, 1.0)
+        self._q[spec.LEFT_GRIPPER_INDEX] = self._gripper[0]
+        self._q[spec.RIGHT_GRIPPER_INDEX] = self._gripper[1]
+        self._ee_left[:3] += 0.002 * a[3:6]
+        self._ee_right[:3] += 0.002 * a[10:13]
+        self._torso_yaw = float(self._q[spec.TORSO_YAW_ACTION_INDEX])
         if self._tilt_deg > spec.MAX_TILT_DEG:
             self.last_error = "tilt_limit_exceeded"
         self._force *= 0.7
@@ -348,28 +346,15 @@ class MockRobot(BaseRobot):
         self.stats.disposed_waste += 1
         return self._finish("dispose_waste", True, "waste_disposed")
 
-    def call_customer(self, order_number: str) -> HALActionResult:
-        self.stats.announcements += 1
-        return self._finish("call_customer", True, "announced", {"order_number": order_number})
-
     def home(self) -> HALActionResult:
         self._q[:] = 0.0
         self._dq[:] = 0.0
         self._gripper[:] = 1.0
+        self._q[spec.LEFT_GRIPPER_INDEX] = 1.0
+        self._q[spec.RIGHT_GRIPPER_INDEX] = 1.0
         self._ee_left[:3] = [0.32, -0.30, 1.02]
         self._ee_right[:3] = [0.38, 0.28, 1.05]
         self._torso_yaw = 0.0
         self._force[:] = 0.0
         self._held.clear()
-        self._stage = 1
         return self._finish("home", True, "at_home")
-
-    def complete_order(self, order_id: str) -> None:
-        self.completed_orders.append(order_id)
-
-    def query_quality(self) -> str | None:
-        value = self.consume_fault("quality")
-        if value is not None:
-            self.quality_events.append({"quality": str(value)})
-            return str(value)
-        return None

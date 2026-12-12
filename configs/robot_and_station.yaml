@@ -1,52 +1,191 @@
-# Single hardware description for the demo.
-# All values marked TODO must be replaced with measured hardware data before
-# sim-to-real. They are not allowed to silently become hidden defaults in code.
-schema_version: "1.0"
+# Unitree G1-D 19-DoF + Dex1-1 hardware / scene contract.
+# Asset paths use the official remote workspace defaults. Override the root at
+# load time with EGG_WAFFLE_ASSETS_ROOT (for example /data/egg_waffle_assets).
+schema_version: "2.0"
+asset_root: "/workspace"
+asset_root_env: "EGG_WAFFLE_ASSETS_ROOT"
+
 robot:
-  name: "egg-waffle-humanoid"
-  vendor: "TODO"
-  model: "TODO"
-  serial: "TODO"
-  dof:
-    left_arm: 7
-    right_arm: 7
-    waist_yaw: 1
-    head: 2
-    grippers: 2
+  name: "egg-waffle-g1d"
+  vendor: "Unitree"
+  model: "G1-D + Dex1-1"
+  serial: "G1D-DEMO-001"
+  urdf_path: "/workspace/assets/unitree_ros/robots/g1_d_description/g1_d_with_dex1_1.urdf"
+  base_link: "AGV_link"
+  station_mode: "FIXED_BASE_WAIST_TURN"
   control_hz: 100
   action_dt_s: 0.01
-  station_mode: "FIXED_BASE_WAIST_TURN"
-  waist_yaw_limit_deg: [-95.0, 95.0]       # TODO: verify mechanical stop
-  joint_position_limits_rad: "TODO"         # TODO: import URDF limits
-  joint_velocity_limits_rad_s: "TODO"       # TODO
-  max_payload_kg: 2.0                       # TODO
-  repeatability_mm: 1.5                     # TODO
+  dof:
+    lift_sync: 1
+    torso_pitch: 1
+    torso_yaw: 1
+    left_arm: 7
+    right_arm: 7
+    left_gripper: 1
+    right_gripper: 1
+    total: 19
+  joint_names:
+    - "lift_sync"
+    - "torso_pitch"
+    - "torso_yaw"
+    - "left_shoulder_pitch"
+    - "left_shoulder_roll"
+    - "left_shoulder_yaw"
+    - "left_elbow"
+    - "left_wrist_roll"
+    - "left_wrist_pitch"
+    - "left_wrist_yaw"
+    - "right_shoulder_pitch"
+    - "right_shoulder_roll"
+    - "right_shoulder_yaw"
+    - "right_elbow"
+    - "right_wrist_roll"
+    - "right_wrist_pitch"
+    - "right_wrist_yaw"
+    - "left_gripper"
+    - "right_gripper"
+  joint_mapping:
+    lift_sync:
+      source_joints: ["LZ_mt", "LZ_it"]
+      aggregation: "average"
+    torso_pitch: "Yaw_Joint"
+    torso_yaw: "torso_Joint"
+    left_arm:
+      - "left_shoulder_pitch_joint"
+      - "left_shoulder_roll_joint"
+      - "left_shoulder_yaw_joint"
+      - "left_elbow_joint"
+      - "left_wrist_roll_joint"
+      - "left_wrist_pitch_joint"
+      - "left_wrist_yaw_joint"
+    right_arm:
+      - "right_shoulder_pitch_joint"
+      - "right_shoulder_roll_joint"
+      - "right_shoulder_yaw_joint"
+      - "right_elbow_joint"
+      - "right_wrist_roll_joint"
+      - "right_wrist_pitch_joint"
+      - "right_wrist_yaw_joint"
+    left_gripper: "left_gripper_joint"
+    right_gripper: "right_gripper_joint"
+  joint_position_limits:
+    - [-0.05, 0.85]       # lift_sync, m
+    - [-0.35, 0.35]       # torso_pitch, rad
+    - [-1.66, 1.66]       # torso_yaw, rad
+    - [-3.05, 3.05]
+    - [-2.20, 2.20]
+    - [-2.90, 2.90]
+    - [-2.20, 2.20]
+    - [-2.90, 2.90]
+    - [-2.20, 2.20]
+    - [-2.90, 2.90]
+    - [-3.05, 3.05]
+    - [-2.20, 2.20]
+    - [-2.90, 2.90]
+    - [-2.20, 2.20]
+    - [-2.90, 2.90]
+    - [-2.20, 2.20]
+    - [-2.90, 2.90]
+    - [0.0, 0.045]        # left Dex1-1 finger, m
+    - [0.0, 0.045]        # right Dex1-1 finger, m
+  home_joint_positions:
+    [0.10, 0.0, 0.0,
+     0.0, 0.0, 0.0, 0.35, 0.0, 0.0, 0.0,
+     0.0, 0.0, 0.0, 0.35, 0.0, 0.0, 0.0,
+     0.045, 0.045]
+  joint_velocity_limits:
+    [0.35, 1.0, 1.5, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0,
+     2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 0.10, 0.10]
+  joint_effort_limits_nm:
+    [120.0, 90.0, 90.0, 45.0, 45.0, 30.0, 45.0, 20.0, 20.0, 20.0,
+     45.0, 45.0, 30.0, 45.0, 20.0, 20.0, 20.0, 8.0, 8.0]
+  action_scale:
+    lift_m_per_unit: 0.06
+    torso_rad_per_unit: 0.04
+    arm_rad_per_unit: 0.05
+    gripper_m_per_unit: 0.02
+  max_payload_kg: 2.0
+  repeatability_mm: 0.5
   end_effector:
-    type: "parallel_gripper_plus_task_fixture"
+    type: "Dex1-1_finger_with_task_fixture"
     left_tool: "cup_fixture"
     right_tool: "waffle_spatula"
-    force_torque_sensor: "6-axis wrist F/T, TODO model"
+    left_tcp_body: "left_dex1_tcp"
+    right_tcp_body: "right_dex1_tcp"
+    left_ft_body: "left_wrist_ft"
+    right_ft_body: "right_wrist_ft"
+    force_torque_sensor: "Unitree Dex1-1 wrist F/T"
     free_move_contact_n: 20.0
     controlled_contact_n: 45.0
     hard_limit_n: 95.0
+  dex1_silicone_pad_friction: 1.25
+  dex1_pad_collision_bodies:
+    - "Dex1_finger_link_1"
+    - "Dex1_finger_link_2"
+  dex1_pad_note: >-
+    At asset load time replace each Dex1_finger_link_{1,2} collision mesh with
+    the parsed silicone finger-pad collider; set static/dynamic friction to
+    1.25 and keep the original visual mesh.
+
+scene:
+  usd_path: "/workspace/Tasks/humanoid/h-map/examples/lab_3x6/assets/scenes/lab_shop.usda"
+  default_station: "E1"
+  station_prims:
+    base: "/Model/Base"
+    lid: "/Model/Lid"
+    serving_counter: "ServingCounter_01"
+    sauce_bottles: "SauceBottles_01"
+    cooling_rack: "CoolingRack_01"
+  robot_prim: "/World/Robot"
+  robot_name: "robot"
+  contact_sensor_name: "ee_contact"
+  head_camera_prim: "/World/Camera_Head"
+  left_wrist_camera_prim: "/World/Camera_LeftWrist"
+  right_wrist_camera_prim: "/World/Camera_RightWrist"
+  station_frame: "E1"
+
+physics:
+  disable_gravity: false
+  gravity: [0.0, 0.0, -9.81]
+  dt_s: 0.01
+  decimation: 4
+  clean_reset:
+    enabled: true
+    settle_steps: 20
+    max_ee_force_n: 1.0
+  contact:
+    max_depenetration_velocity: 1.0
+    friction_combine_mode: "max"
+  fixed_base: true
+  base_body: "AGV_link"
 
 station:
-  location_id: "STATION-A"
-  table_height_m: 0.92                      # TODO
+  location_id: "E1"
+  table_height_m: 0.92
   waffle_iron:
-    pose_xyz_m: [0.55, 0.0, 1.02]           # TODO: calibrated station frame
-    pose_rpy_deg: [0.0, 0.0, 0.0]           # TODO
-    lid_pose_xyz_m: [0.55, 0.0, 1.14]       # TODO
-    nominal_close_force_n: 30.0              # TODO
+    pose_xyz_m: [0.55, 0.0, 1.02]
+    pose_rpy_deg: [0.0, 0.0, 0.0]
+    lid_pose_xyz_m: [0.55, 0.0, 1.14]
+    nominal_close_force_n: 30.0
+    prim_base: "/Model/Base"
+    prim_lid: "/Model/Lid"
   cup_dispenser:
-    pose_xyz_m: [0.32, -0.28, 1.04]         # TODO
+    pose_xyz_m: [0.32, -0.28, 1.04]
   box_stack:
-    pose_xyz_m: [0.36, 0.30, 1.03]          # TODO
+    pose_xyz_m: [0.36, 0.30, 1.03]
   serving_tray:
-    pose_xyz_m: [0.62, 0.0, 0.96]           # TODO
+    pose_xyz_m: [0.62, 0.0, 0.96]
+    prim: "ServingCounter_01"
+  sauce_bottles:
+    pose_xyz_m: [0.70, -0.28, 0.96]
+    prim: "SauceBottles_01"
+  cooling_rack:
+    pose_xyz_m: [0.70, 0.28, 0.96]
+    prim: "CoolingRack_01"
   waste_chute:
-    pose_xyz_m: [0.10, 0.38, 0.95]          # TODO
+    pose_xyz_m: [0.10, 0.38, 0.95]
   head_camera:
+    prim_path: "/World/Camera_Head"
     mount: "head_center"
     resolution: [1280, 720]
     fps: 30
@@ -63,13 +202,25 @@ safety:
   contact_clear_n: 2.0
   max_tilt_deg: 5.0
   max_consecutive_failures: 2
-  minimum_battery_pct: 20.0                 # TODO
-  estop_input: "TODO: hardware safety relay"
+  minimum_battery_pct: 20.0
+  estop_input: "safety_relay://g1d/estop"
+  estop_requires_human_reset: true
+
+process_acceptance:
+  order_debounce_s: 5.0
+  max_tilt_deg: 5.0
+  operating_force_n: 45.0
+  soft_retreat_force_n: 20.0
+  emergency_stop_force_n: 95.0
+  completeness_min: 0.95
+  unclaimed_reminder_s: 60.0
+  pickup_reset_window_s: 5.0
+  dispatch_sla_s: 3.0
 
 frames:
   world: "station_world"
-  robot_base: "base_link"
-  waist: "waist_yaw_link"
-  left_ee: "left_tcp"
-  right_ee: "right_tcp"
+  robot_base: "AGV_link"
+  waist: "torso_Joint"
+  left_ee: "left_dex1_tcp"
+  right_ee: "right_dex1_tcp"
   convention: "right_handed_z_up_meters"

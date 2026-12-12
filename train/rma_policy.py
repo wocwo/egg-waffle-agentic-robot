@@ -3,7 +3,7 @@
 Local CPU CI uses the NumPy actor (no PyTorch dependency). Remote GPU training
 uses the optional PyTorch actor-critic with a GRU history encoder and a critic
 that additionally consumes privileged physics. Both export the same ONNX
-interface: ``obs[ B, 62 ] + history[ B, 16, 50 ] -> action[ B, 16 ]``.
+interface: ``obs[ B, 72 ] + history[ B, 16, 63 ] -> action[ B, 19 ]``.
 """
 
 from __future__ import annotations
@@ -304,6 +304,9 @@ if TORCH_AVAILABLE:  # pragma: no cover - GPU training path
             opset_version=opset,
             do_constant_folding=True,
         )
+        import onnx
+
+        onnx.checker.check_model(onnx.load(str(path)))
         meta = PolicyMeta(
             skill_id=model.config.skill_id,
             contract_version=spec.CONTRACT_VERSION,
