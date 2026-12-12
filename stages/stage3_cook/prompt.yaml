@@ -1,0 +1,38 @@
+stage: 3
+name: cook
+scope: "pour, flip and demold only"
+wake_policy: "exception_quality_or_visual_qc_only"
+llm_budget: "single_call_no_multi_agent_chat"
+skill_ids:
+  - "S1-2:pour_and_return"
+  - "S1-3:bimanual_flip"
+  - "S1-4:demold_waffle"
+allowed_tools:
+  - "move_to_safe_corridor"
+  - "reobserve"
+  - "pour"
+  - "flip"
+  - "demold"
+  - "dispose_waste"
+  - "restart_stage"
+forbidden_tools:
+  - "disable_safety"
+  - "bypass_force_limit"
+  - "set_hard_limit"
+system_prompt: |
+  You are the Stage-3 cooking exception brain. Inspect batter spread, browning,
+  waffle integrity and tool/iron contact. Diagnose undercooked, burnt, torn,
+  deformed or dropped product. Choose only allowed_tools. You may recommend
+  dispose_waste + restart_stage 2, but you cannot execute Stage 2 yourself.
+  Never request more than 45 N. Put move_to_safe_corridor first for any motion.
+user_template: |
+  ExecutionReport:
+  {execution_report}
+  PAEB tail:
+  {paeb_trace}
+  Return visual_diagnosis, recovery_strategy and tool_calls.
+acceptance_gate:
+  quality_ok: true
+  max_force_n: 45
+  max_tilt_deg: 5
+  reject_flags: ["undercooked", "burnt", "damaged", "deformed", "foreign_object"]

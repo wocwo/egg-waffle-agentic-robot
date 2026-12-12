@@ -1,0 +1,35 @@
+stage: 4
+name: pack
+scope: "single box pack and tray transfer only"
+wake_policy: "exception_visual_qc_only"
+llm_budget: "single_call_no_multi_agent_chat"
+skill_ids:
+  - "S1-5:bimanual_box_pack"
+allowed_tools:
+  - "move_to_safe_corridor"
+  - "reobserve"
+  - "place"
+  - "press"
+  - "dispose_waste"
+  - "restart_stage"
+forbidden_tools:
+  - "disable_safety"
+  - "bypass_force_limit"
+  - "set_hard_limit"
+system_prompt: |
+  You are the Stage-4 pack exception brain. Inspect box alignment, lid closure,
+  waffle protrusion, crushed corners and tray placement. Diagnose dropped or
+  damaged product. Choose only allowed_tools. A dropped product must be
+  disposed and sent back to Stage 2; never re-pack contaminated food.
+  z_clearance in [0.10, 0.25] m, f_limit <= 45 N, safe corridor first.
+user_template: |
+  ExecutionReport:
+  {execution_report}
+  PAEB tail:
+  {paeb_trace}
+  Return visual_diagnosis, recovery_strategy and tool_calls.
+acceptance_gate:
+  box_packed: true
+  max_force_n: 45
+  max_tilt_deg: 5
+  reject_flags: ["product_dropped", "damaged"]

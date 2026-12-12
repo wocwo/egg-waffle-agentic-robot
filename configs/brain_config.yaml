@@ -1,0 +1,53 @@
+# VLM brain + deterministic fallback.
+schema_version: "1.0"
+brain_mode: "hybrid"                 # rule | vlm | hybrid
+primary:
+  provider: "openai_compatible"
+  model: "qwen3-vl-plus"
+  base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1"
+  api_key_env: "DASHSCOPE_API_KEY"
+  temperature: 0.0
+  max_tokens: 1200
+fallback:
+  provider: "openai_compatible"
+  model: "gemini-2.5-pro"
+  base_url: "https://generativelanguage.googleapis.com/v1beta/openai"
+  api_key_env: "GEMINI_API_KEY"
+  temperature: 0.0
+  max_tokens: 800
+transport:
+  timeout_s: 5.0
+  max_retries: 0
+  image_detail: "high"
+  encode_format: "JPEG"
+  jpeg_quality: 82
+inputs:
+  include_head_rgb: true
+  include_wrist_rgb: true
+  include_execution_report: true
+  include_paeb_trace_lines: 12
+guardrails:
+  z_clearance_m: [0.10, 0.25]
+  f_limit_n: [0.0, 45.0]
+  prepend_safe_corridor_for:
+    - "move_to_pose"
+    - "grasp"
+    - "release"
+    - "place"
+    - "press"
+    - "pour"
+    - "flip"
+    - "demold"
+  forbidden_tools:
+    - "disable_safety"
+    - "bypass_force_limit"
+    - "set_hard_limit"
+  on_timeout: "fallback_reasoner"
+  on_invalid_json: "fallback_reasoner"
+  on_clamp: "repair_and_continue"
+prompts:
+  system: |
+    You are the exception-only VLM brain for a fixed-station egg-waffle robot.
+    You never chat with stage agents. Inspect two camera views and the
+    ExecutionReport, then emit ONLY the required tool call JSON.
+    You may not raise force limits, bypass SafetyReflex, or skip Stage 2 reset.

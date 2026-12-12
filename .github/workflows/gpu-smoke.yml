@@ -1,0 +1,45 @@
+name: GPU 30s Smoke
+
+on:
+  workflow_dispatch:
+    inputs:
+      skill:
+        description: "Skill id"
+        required: true
+        default: "S1-1:grasp_carry_cup"
+        type: choice
+        options:
+          - "S1-1:grasp_carry_cup"
+          - "S1-2:pour_and_return"
+          - "S1-3:bimanual_flip"
+          - "S1-4:demold_waffle"
+          - "S1-5:bimanual_box_pack"
+
+permissions:
+  contents: read
+
+jobs:
+  gpu-smoke:
+    name: 30s / 4 env
+    runs-on: [self-hosted, linux, x64, gpu]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check GPU
+        run: nvidia-smi
+      - name: Install runtime dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r requirements-gpu.txt
+      - name: Run 30 s smoke
+        env:
+          SKILL: ${{ inputs.skill }}
+          NUM_ENVS: "4"
+        run: bash scripts/smoke_test_gpu.sh
+      - name: Upload smoke logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gpu-smoke
+          path: artifacts/smoke
+          if-no-files-found: warn

@@ -1,0 +1,75 @@
+# Single hardware description for the demo.
+# All values marked TODO must be replaced with measured hardware data before
+# sim-to-real. They are not allowed to silently become hidden defaults in code.
+schema_version: "1.0"
+robot:
+  name: "egg-waffle-humanoid"
+  vendor: "TODO"
+  model: "TODO"
+  serial: "TODO"
+  dof:
+    left_arm: 7
+    right_arm: 7
+    waist_yaw: 1
+    head: 2
+    grippers: 2
+  control_hz: 100
+  action_dt_s: 0.01
+  station_mode: "FIXED_BASE_WAIST_TURN"
+  waist_yaw_limit_deg: [-95.0, 95.0]       # TODO: verify mechanical stop
+  joint_position_limits_rad: "TODO"         # TODO: import URDF limits
+  joint_velocity_limits_rad_s: "TODO"       # TODO
+  max_payload_kg: 2.0                       # TODO
+  repeatability_mm: 1.5                     # TODO
+  end_effector:
+    type: "parallel_gripper_plus_task_fixture"
+    left_tool: "cup_fixture"
+    right_tool: "waffle_spatula"
+    force_torque_sensor: "6-axis wrist F/T, TODO model"
+    free_move_contact_n: 20.0
+    controlled_contact_n: 45.0
+    hard_limit_n: 95.0
+
+station:
+  location_id: "STATION-A"
+  table_height_m: 0.92                      # TODO
+  waffle_iron:
+    pose_xyz_m: [0.55, 0.0, 1.02]           # TODO: calibrated station frame
+    pose_rpy_deg: [0.0, 0.0, 0.0]           # TODO
+    lid_pose_xyz_m: [0.55, 0.0, 1.14]       # TODO
+    nominal_close_force_n: 30.0              # TODO
+  cup_dispenser:
+    pose_xyz_m: [0.32, -0.28, 1.04]         # TODO
+  box_stack:
+    pose_xyz_m: [0.36, 0.30, 1.03]          # TODO
+  serving_tray:
+    pose_xyz_m: [0.62, 0.0, 0.96]           # TODO
+  waste_chute:
+    pose_xyz_m: [0.10, 0.38, 0.95]          # TODO
+  head_camera:
+    mount: "head_center"
+    resolution: [1280, 720]
+    fps: 30
+  wrist_cameras:
+    left: "left_wrist"
+    right: "right_wrist"
+    resolution: [640, 480]
+
+safety:
+  free_move_contact_n: 20.0
+  controlled_contact_n: 45.0
+  hard_limit_n: 95.0
+  free_move_retreat_z_m: [0.03, 0.05]
+  contact_clear_n: 2.0
+  max_tilt_deg: 5.0
+  max_consecutive_failures: 2
+  minimum_battery_pct: 20.0                 # TODO
+  estop_input: "TODO: hardware safety relay"
+
+frames:
+  world: "station_world"
+  robot_base: "base_link"
+  waist: "waist_yaw_link"
+  left_ee: "left_tcp"
+  right_ee: "right_tcp"
+  convention: "right_handed_z_up_meters"

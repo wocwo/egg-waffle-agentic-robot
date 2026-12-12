@@ -1,0 +1,47 @@
+# Machine-checkable acceptance contract. eval/eval_gates.py reads these values.
+schema_version: "1.0"
+gates:
+  gate1_contract_and_onnx:
+    required_skills:
+      - "S1-1:grasp_carry_cup"
+      - "S1-2:pour_and_return"
+      - "S1-3:bimanual_flip"
+      - "S1-4:demold_waffle"
+      - "S1-5:bimanual_box_pack"
+    obs_dim: 62
+    history_shape: [16, 50]
+    action_dim: 16
+    onnx_providers: ["CPUExecutionProvider"]
+    allow_nan: false
+    require_meta_json: true
+  gate2_safety_and_fsm:
+    free_move_trigger_n: 25.0
+    free_move_clear_n: 2.0
+    free_move_retreat_m: [0.03, 0.05]
+    hard_fault_trigger_n: 95.0
+    order_debounce_s: 5.0
+    order_dispatch_sla_s: 3.0
+    consecutive_failure_pause: 2
+  gate3_end_to_end:
+    orders: 1
+    required_stages: [1, 2, 3, 4, 5]
+    require_paeb_trace: true
+    require_reset_after_pickup: true
+    pickup_reset_window_s: 5.0
+    unclaimed_reminder_s: 60.0
+
+safety:
+  modes:
+    FREE_MOVE:
+      block_above_n: 20.0
+      compliant_retreat_z_m: [0.03, 0.05]
+      clear_below_n: 2.0
+    CONTROLLED_CONTACT:
+      nominal_max_n: 45.0
+    HARD_LIMIT:
+      emergency_stop_n: 95.0
+  vlm_guardrails:
+    z_clearance_m: [0.10, 0.25]
+    f_limit_n: [0.0, 45.0]
+    api_timeout_s: 5.0
+    require_safe_corridor_before_high_risk: true

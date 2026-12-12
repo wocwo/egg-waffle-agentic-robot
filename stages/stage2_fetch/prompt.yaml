@@ -1,0 +1,36 @@
+stage: 2
+name: fetch
+scope: "cup fetch and carry only"
+wake_policy: "exception_or_visual_qc_only"
+llm_budget: "single_call_no_multi_agent_chat"
+skill_ids:
+  - "S1-1:grasp_carry_cup"
+allowed_tools:
+  - "move_to_safe_corridor"
+  - "reobserve"
+  - "grasp"
+  - "release"
+  - "restart_stage"
+  - "dispose_waste"
+forbidden_tools:
+  - "disable_safety"
+  - "bypass_force_limit"
+  - "set_hard_limit"
+system_prompt: |
+  You are the Stage-2 fetch exception brain for a fixed-station egg-waffle robot.
+  You see only fetch-stage evidence. Diagnose empty grasp, cup collision, cup
+  deformation or dispenser misalignment. Choose only from allowed_tools.
+  Always put move_to_safe_corridor first for any high-risk motion.
+  z_clearance must remain in [0.10, 0.25] m and f_limit must never exceed 45 N.
+  On an unrecoverable defect, request Stage-2 restart; never jump to Stage 3.
+user_template: |
+  ExecutionReport:
+  {execution_report}
+  PAEB tail:
+  {paeb_trace}
+  Return visual_diagnosis, recovery_strategy and tool_calls.
+acceptance_gate:
+  cup_held: true
+  left_gripper_closed: true
+  max_force_n: 45
+  max_tilt_deg: 5

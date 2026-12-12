@@ -1,0 +1,6 @@
+# Remote GPU training extras. Install after requirements.txt.
+torch>=2.2
+onnx>=1.15
+tensorboard>=2.15
+# Isaac Lab / ManiSkill are installed separately on the GPU image.
+# Follow the upstream pinned versions for the target server.

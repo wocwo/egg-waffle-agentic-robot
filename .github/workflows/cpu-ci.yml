@@ -1,0 +1,45 @@
+name: CPU Mock CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cpu-ci:
+    name: contract + onnx + reflex + fsm + vlm
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.10
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+          cache: pip
+
+      - name: Install CPU dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run local CPU acceptance lane
+        env:
+          EGG_WAFFLE_NO_BOOTSTRAP: "1"
+        run: bash scripts/run_local_ci.sh
+
+      - name: Upload CI evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cpu-ci-evidence
+          path: artifacts/ci
+          if-no-files-found: warn
+          retention-days: 14

@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Local runtime artifacts
+artifacts/*
+!artifacts/.gitkeep
+release_bundle.tar.gz
+paeb_trace.jsonl
+*.onnx
+*.npz
+*.mp4
+
+# Models / datasets (large, tracked by DVC or release storage later)
+checkpoints/
+datasets/
+v2_demos/
+
+# OS / editors
+.DS_Store
+.idea/
+.vscode/

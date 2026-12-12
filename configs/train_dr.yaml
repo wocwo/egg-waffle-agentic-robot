@@ -1,0 +1,42 @@
+# Domain randomization for remote GPU training.
+seed: 20261212
+gravity:
+  enabled: true                 # HARD RULE: never disable gravity
+  magnitude: 9.81
+episode:
+  max_steps: 900
+  control_hz: 100
+  clean_reset:
+    enabled: true
+    settle_steps: 20
+    max_ee_force_n: 1.0         # assertion after reset settle
+domain_randomization:
+  enabled: true
+  cup_mass_kg: [0.08, 0.22]
+  waffle_mass_kg: [0.06, 0.18]
+  friction:
+    static: [0.35, 1.10]
+    dynamic: [0.25, 0.90]
+  joint_damping: [0.05, 1.20]
+  joint_armature: [0.001, 0.03]
+  actuator_gain_scale: [0.85, 1.15]
+  table_height_m: [0.90, 0.94]
+  waffle_iron_friction: [0.20, 0.75]
+  observation_noise:
+    joint_pos_rad: 0.0015
+    joint_vel_rad_s: 0.01
+    force_n: 0.15
+    image_brightness: [0.85, 1.15]
+  latency_ms: [0, 12]
+  initial_pose_jitter_m: 0.008
+  initial_pose_jitter_deg: 2.0
+privileged_observations:
+  - joint_damping
+  - joint_friction
+  - cup_mass
+  - radial_waste_force
+  - dual_arm_internal_force
+reproducibility:
+  deterministic_eval: true
+  save_every_updates: 100
+  keep_last_checkpoints: 3
