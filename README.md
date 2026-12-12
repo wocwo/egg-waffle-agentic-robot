@@ -1,422 +1,206 @@
-# egg-waffle-agentic-robot
+# Egg-Waffle Agentic Robot (`egg-waffle-agentic-robot`)
 
-人形机器人鸡蛋仔制作 Demo（方案 A：固定站位、腰部转向、双臂协同、末端 Dex1-1 夹爪 + 专用夹具、头部视觉）。
+面向**鸡蛋仔人形机器人 Demo（方案 A：固定站位、腰部转向、双臂协同、末端夹爪+专用夹具、头部视觉）**的端到端具身智能训练与部署仓库，本体对齐 **Unitree G1-D 旗舰版 + Dex1-1 二指平行夹爪** 与 **`lab_shop.usda`** 仿真场景。
 
-当前版本已对齐 **宇树 Unitree G1-D + Dex1-1 + `lab_shop.usda`**，采用：
+本仓库采用**“本地纯 CPU 验接口 + 远端多卡一键训练与验收”**的解耦设计：
+- **底层小脑（System 1）**：5 个核心强接触操作技能使用 **Asymmetric PPO + 16 步 RMA 历史编码器** 在 Isaac Lab 中多卡并行训练，训练完成后自动导出轻量 `ONNX` + `policy_meta.json`（部署端零训练框架依赖）。
+- **安全反射壳（System 0）**：`SafetyReflex` 三模式保护（`FREE_MOVE` > 20 N 沿 `+f_vec` 柔顺退离至 < 2 N；`CONTROLLED_CONTACT` 允许 < 45 N；`95 N` 硬件急停底线）。
+- **上层总控与子智能体（System 2）**：`Global Supervisor`（订单防抖、黑板状态机、不合格品清理重做、连续失败 2 次暂停转人工）+ Stage 2/3/4 局部 `Sub-Agent`（支持 `rule | vlm | hybrid` 模式，带 3 道本地安全护栏与 >5s 超时降级）。
 
-> **单本体全局总控 Supervisor + 阶段作用域子智能体（Stage Sub-Agents）+ 非对称 PPO/RMA 底层策略 + SafetyReflex 安全壳 + StationServices 场站服务层**
-
-本地 CPU Mock CI 可运行；远端 GPU 训练强制使用 Isaac Lab，缺少 CUDA/Isaac/资产时直接失败，不静默退回 CPU 或 Mock。
-
----
-
-## 1. G1-D 19 DoF 唯一契约
-
-`hal/spec.py` 是训练与部署唯一契约源。动作顺序冻结为：
-
-```text
-[lift_sync, torso_pitch, torso_yaw,
- left_arm(7), right_arm(7),
- left_gripper, right_gripper] = 19
-```
-
-- `lift_sync` 对应物理 `LZ_mt + LZ_it`，两个源关节同步取均值/同目标。
-- `torso_pitch` 对应 `Yaw_Joint`。
-- `torso_yaw` 对应 `torso_Joint`。
-- 固定轮式底座 `AGV_link`，符合方案 A 固定站位。
-- 动作空间：`19`，归一化 `[-1,1]`；Isaac 适配层映射为**关节增量 + 限位/阻抗目标**，绝不直接把归一化值当绝对关节角。
-- 观测：`obs_dim=72`；历史：`(16, 63)`，每步 `(q, dq, action, f_ee)`。
-- 契约指纹随 `CONTRACT_VERSION` 写入每个 ONNX 的 `policy_meta.json`；部署端指纹不一致会拒绝加载。
-
-```python
-from hal import spec
-assert spec.ACTION_DIM == 19
-assert spec.OBS_DIM == 72
-assert spec.HISTORY_SHAPE == (16, 63)
-assert len(spec.ACTION_NAMES) == 19
-spec.assert_contract()
-```
+### 统一本体与接口契约（Unitree G1-D + Dex1-1）
+- `obs_dim = 72` | `history_shape = (16, 63)` | `action_dim = 19` | `fingerprint = ac3b3a5ab5f53ec9`
+- **19 维动作顺序**：`[lift_sync (LZ_mt+LZ_it), torso_pitch (Yaw_Joint), torso_yaw (torso_Joint), left_arm(7), right_arm(7), left_gripper, right_gripper]`，固定轮式底座 `AGV_link`。
 
 ---
 
-## 2. G1-D 资产与挂载
+## 一、远端宿主机硬件与驱动要求
 
-官方远端默认路径（`configs/robot_and_station.yaml`）：
+| 阶段 / 档位 | 推荐 GPU 型号 | 推荐卡数 | 单卡显存 | 宿主机配置建议 | 预计总耗时 | 说明 |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **冒烟体检（必跑）** | RTX 4090 / L40S / A100 | 1 张 | ~4–6 GB | ≥ 8 核 / 32 GB RAM | **5–10 分钟** | 4 并行环境校验资产路径、关节名与零穿模静置 |
+| **V1 标准训练（推荐）** | **RTX 4090 (24G) / L40S (48G)** | **5 张**（每技能 1 卡） | 10–16 GB | ≥ 64 核 / 256 GB RAM | **3–5 小时** | 5 技能并行预训 + Phase 2 串联微调 + Gate 1–3 验收 |
+| **V1 高准确率冲刺** | **RTX 4090 / L40S / A100** | **8 张** | 10–16 GB | ≥ 64 核 / 256 GB RAM | **8–12 小时** | 5 技能 × 3 Seed 赛马，自动挑选最优 ONNX |
+| **V1 最低保底** | RTX 4090 (24G) | 1 张 | 10–16 GB | ≥ 12 核 / 64 GB RAM | **10–14 小时** | 5 个技能单卡串行排队执行 |
 
-```text
-robot.urdf_path = /workspace/assets/unitree_ros/robots/g1_d_description/g1_d_with_dex1_1.urdf
-scene.usd_path  = /workspace/Tasks/humanoid/h-map/examples/lab_3x6/assets/scenes/lab_shop.usda
-scene.default_station = E1
-```
-
-- `g1_d_with_dex1_1.urdf` 旁边需要 71 个官方 STL mesh。
-- `lab_shop.usda` 默认工位 `E1`，包含 `/Model/Base`、`/Model/Lid`、`ServingCounter_01`、`SauceBottles_01`、`CoolingRack_01`。
-- `Dex1_finger_link_{1,2}` 碰撞体在加载时替换为解析硅胶指垫，摩擦系数 `1.25`。
-- `physics.disable_gravity: false` 是显式硬约束；`IsaacLabRobot` 会读取并校验，读取不到重力直接报错。
-
-如服务器路径不同，设置根目录覆盖：
-
-```bash
-export EGG_WAFFLE_ASSETS_ROOT=/data/egg_waffle
-# 则 /workspace/assets/... 会解析为 /data/egg_waffle/assets/...
-```
+- **操作系统**：Ubuntu 22.04 LTS（x86_64）
+- **NVIDIA 驱动**：强烈建议使用 **535.x 或 550.x 稳定版**。⚠️ 请避开 `595.80` 驱动（实测在 Isaac Sim 5.1.0 无头渲染下会触发 `librtx.scenedb.plugin.so` 段错误崩溃）。
+- **显卡与调度说明**：
+  - 优先推荐 **L40S / RTX 4090**（自带 RT Core，兼顾物理仿真吞吐与后续渲染）；若使用 **A100 / H100**，V1 训练与评测默认使用 `--headless --no-video` + 离线 3D 渲染出片，可正常运行。
+  - Isaac Lab 单技能在单卡 2048–4096 并行环境下已接近吞吐饱和，默认采用 **“1 卡 1 技能”** 并行，无需单技能跨卡 DDP。
 
 ---
 
-## 3. 本地 CPU 快速验证
+## 二、软件环境下载与安装（二选一）
 
-要求：Python 3.10+、Git；无需 GPU、PyTorch、Isaac Lab。
+### 方式 A：Docker 官方镜像部署（强烈推荐，零依赖冲突）
 
-```bash
-cd egg-waffle-agentic-robot
-bash scripts/run_local_ci.sh
-```
-
-脚本会：
-
-1. 自动创建 `.venv` 并安装 `requirements.txt`；
-2. 打印 19 DoF 契约；
-3. 运行 5 个技能的 CPU 零策略健康检查（显式 `gravity_enabled` 与 Clean Reset 元数据）；
-4. 运行 pytest：19 DoF 契约、ONNX、SafetyReflex、订单 FSM、VLM 护栏、Gate 1 真实 ONNX 加载、PPO step-before 缓存；
-5. 输出 `artifacts/ci/pytest.xml` / `pytest.log`。
-
-本地模式仅用于 CPU Mock：
+需宿主机已安装 `Docker` 与 `nvidia-container-toolkit`，直接拉取官方 Isaac Sim 5.1.0 镜像（或基于仓库内 `docker/Dockerfile` 构建）：
 
 ```bash
-python -m runtime --brain_mode rule --orders 1
+# 1. 拉取官方 Isaac Sim 5.1.0 基础镜像（约 15 GB）
+docker pull nvcr.io/nvidia/isaac-sim:5.1.0
+
+# 2. 启动容器并挂载工作区与资产目录（将 /path/to/workspace 替换为服务器实际路径）
+docker run --name egg-waffle-gpu -it --gpus all --network=host \
+  -e "ACCEPT_EULA=Y" -e "PRIVACY_CONSENT=Y" \
+  -v /path/to/workspace:/workspace \
+  nvcr.io/nvidia/isaac-sim:5.1.0 bash
+
+# 3. 进入容器后安装 Isaac Lab（2.1.0 对应版本）
+cd /workspace
+git clone https://github.com/isaac-sim/IsaacLab.git
+cd IsaacLab && ./isaaclab.sh --install
+
+# 4. 安装本项目 GPU 训练、ONNX 推理与离线 3D 渲染依赖
+/isaac-sim/python.sh -m pip install \
+  onnx onnxruntime-gpu gymnasium trimesh "imageio[ffmpeg]" pyyaml scipy pytest tensorboard openai
 ```
 
-`Supervisor` 现在必须显式注入 `station_services` 与 `quality_oracle`；本地 Mock 使用：
+### 方式 B：宿主机 Conda 裸装（无 Docker 权限时使用）
 
-```python
-from hal.mock_robot import MockRobot
-from runtime.station_services import MockQualityOracle, MockStationServices
-from runtime.supervisor import Supervisor
+```bash
+# 1. 创建 Python 3.10 环境
+conda create -n egg_waffle python=3.10 -y
+conda activate egg_waffle
 
-supervisor = Supervisor(
-    MockRobot(),
-    station_services=MockStationServices(),
-    quality_oracle=MockQualityOracle(),
-)
+# 2. 安装 PyTorch（CUDA 12.x）
+pip install torch==2.5.1 torchvision==0.20.1 --index-url https://download.pytorch.org/whl/cu121
+
+# 3. 通过 pip 安装 Isaac Sim 5.1.0
+pip install "isaacsim[all,extscache]==5.1.0" --extra-index-url https://pypi.nvidia.com
+
+# 4. 拉取并安装 Isaac Lab
+git clone https://github.com/isaac-sim/IsaacLab.git
+cd IsaacLab && ./isaaclab.sh --install
+
+# 5. 安装项目依赖（也可在克隆本项目后执行 requirements*.txt）
+pip install onnx onnxruntime-gpu gymnasium trimesh "imageio[ffmpeg]" pyyaml scipy pytest tensorboard openai
+```
+
+### 安装后 10 秒环境校验（必须看到 `ALL ENV CHECKS PASSED!`）
+
+```bash
+python -c "
+import torch, onnx, onnxruntime, trimesh, isaaclab
+assert torch.cuda.is_available(), 'CUDA 不可用!'
+print('PyTorch:', torch.__version__, '| CUDA:', torch.version.cuda)
+print('GPUs:', torch.cuda.device_count(), [torch.cuda.get_device_name(i) for i in range(torch.cuda.device_count())])
+print('ONNXRuntime providers:', onnxruntime.get_available_providers())
+print('ALL ENV CHECKS PASSED!')
+"
 ```
 
 ---
 
-## 4. 远端官方服务器环境（算力方指南）
+## 三、Unitree G1-D 与工位仿真资产准备
 
-### 4.1 软硬件需求表
+远端服务器需挂载以下两份仿真资产（默认路径写入 `configs/robot_and_station.yaml`，如实际目录不同，可通过环境变量 `EGG_WAFFLE_ASSETS_ROOT` 重定向根目录）：
 
-| 项目 | 要求 |
-|---|---|
-| OS | Ubuntu 22.04 LTS |
-| GPU 驱动 | NVIDIA Driver **535 / 550 稳定版**；**明确避开 595.80 系列的无头渲染段错误** |
-| CUDA | 12.x |
-| 仿真 | **Isaac Sim 5.1.0 + Isaac Lab 2.1.0** |
-| Python | 3.10 |
-| PyTorch | CUDA 12.x 版本，推荐 `torch==2.5.1` / `torchvision==0.20.1` |
-| GPU | 推荐 5 × RTX 4090 24G 或 L40S 48G；单轮 3–5 小时 |
-| 8 卡 3-Seed 赛马 | 8–12 小时 |
-| 单卡保底 | 10–14 小时 |
-| CPU/内存 | 每卡至少 8–12 核 CPU、32–64 GB 内存 |
-| 无头渲染 | A100/H100 或高版本驱动全程使用 `--headless --no-video` + 离线渲染 |
+1. **宇树 G1-D 旗舰版 + Dex1-1 官方模型**：
+   - 默认路径：`/workspace/assets/unitree_ros/robots/g1_d_description/g1_d_with_dex1_1.urdf`（含配套 **71 个官方 STL 网格**）
+   - 物理对齐说明：加载时将 `Dex1_finger_link_{1,2}` 碰撞体替换为解析硅胶指垫（`dex1_silicone_pad_friction: 1.25`），防止凸包指蹼顶飞炉具。
+2. **厨房工位场景**：
+   - 默认路径：`/workspace/Tasks/humanoid/h-map/examples/lab_3x6/assets/scenes/lab_shop.usda`
+   - 包含 `E1 / E2` 鸡蛋仔炉、`W1–W3` 华夫炉（`/Model/Base` 与 `/Model/Lid`）、`ServingCounter_01`、`SauceBottles_01`、`CoolingRack_01` 等工位资产。
 
-> 版本必须固定。不要在 Isaac Lab 2.1.0 镜像里用 pip 随意升级/降级 Isaac Sim、PyTorch 或 CUDA。
-
-### 4.2 Docker 镜像
-
-`docker/Dockerfile` 基于：
-
-```text
-nvcr.io/nvidia/isaac-lab:2.1.0
+如资产位于其他路径，运行前先导出：
+```bash
+export EGG_WAFFLE_ASSETS_ROOT="/your/actual/assets/root"
 ```
 
-NGC 访问需要 NVIDIA 账号并接受许可；如无法直连，请在内网镜像后通过：
+---
+
+## 四、拿到代码后的完整执行步骤（按序推进）
+
+### Step 1：配置私有仓库权限并拉取代码
+
+本仓库为 **Private** 私有仓库。请在 GPU 服务器上生成 SSH 密钥，并将公钥发给仓库维护者添加到 GitHub **Deploy keys**：
 
 ```bash
-docker build -f docker/Dockerfile \
-  --build-arg ISAAC_LAB_IMAGE=<internal-mirror>/isaac-lab:2.1.0 \
-  -t egg-waffle-g1d:isaac5.1 .
+ssh-keygen -t ed25519 -C "gpu-server-egg-waffle"
+cat ~/.ssh/id_ed25519.pub
 ```
 
-镜像内置 `torch==2.5.1`、`onnxruntime-gpu`、`gymnasium`、`trimesh`、`imageio[ffmpeg]`，并在构建时执行 `import isaaclab/torch`；CUDA 可用性由运行时严格冒烟检查，避免 Docker build 阶段无 GPU 误判。
-
-### 4.3 六个步骤：从零到回传
-
-#### Step 1 — 拉取私有仓库（Deploy Key）
-
-在目标服务器生成只读 Deploy Key，添加到 GitHub 仓库 `Settings → Deploy keys`：
+添加完成后拉取代码并补齐依赖：
 
 ```bash
-ssh-keygen -t ed25519 -C "g1d-remote" -f ~/.ssh/g1d_deploy
-cat ~/.ssh/g1d_deploy.pub
 git clone git@github.com:wocwo/egg-waffle-agentic-robot.git
 cd egg-waffle-agentic-robot
+pip install -r requirements.txt -r requirements-gpu.txt -r requirements-render.txt
 ```
 
-#### Step 2 — 配环境 / 起 Docker
-
-```bash
-docker run --gpus all --rm -it \
-  -e EGG_WAFFLE_ASSETS_ROOT=/workspace \
-  -v /data/unitree_ros:/workspace/assets/unitree_ros:ro \
-  -v /data/h-map:/workspace/Tasks:ro \
-  -v "$PWD/artifacts:/app/artifacts" \
-  egg-waffle-g1d:isaac5.1
-```
-
-镜像必须能通过：
-
-```bash
-python -c "import torch; assert torch.cuda.is_available()"
-python -c "import isaaclab"
-```
-
-#### Step 3 — 跑本地 CPU 验收
-
-在 GPU 机器上同样先跑：
+### Step 2：运行 5 秒 CPU 契约自检
 
 ```bash
 bash scripts/run_local_ci.sh
 ```
+**预期结果**：输出 `tests=28 passed=28 ... LOCAL CPU CI: 100% PASS`（此步仅验证契约与 Mock 逻辑，CPU Gate 默认标记 `release_eligible=false`）。
 
-预期：全部测试 PASS；缺少 torch 时仅可选 `Torch→ONNX` 测试 skip，CPU 验收仍 PASS。
+### Step 3：配置 GPU 运行时回调与可选 VLM 环境变量
 
-#### Step 4 — 核对资产挂载
+1. **Isaac 环境与评测钩子**（`smoke_test_gpu.sh` 与 `gpu_isaac` Gate 强制校验，缺失会直接报错退出以防假绿灯）：
+   - `EGG_WAFFLE_ENV_FACTORY`：真实 Isaac Lab G1-D 环境构建函数路径（如 `pkg.module:make_env`）
+   - `EGG_WAFFLE_ANNOUNCE_CALLBACK` / `EGG_WAFFLE_COMPLETE_CALLBACK` / `EGG_WAFFLE_DISPOSE_CALLBACK`
+   - `EGG_WAFFLE_IMAGE_PROVIDER`
+   - `EGG_WAFFLE_FORCE_INJECTOR` / `EGG_WAFFLE_FAULT_INJECTOR`（Gate 2 异常注入必需）
+2. **VLM / LLM API Key（仅 `hybrid` / `vlm` 模式需要）**：
+   - 默认训练与离线验收使用 `--brain_mode rule`，**不需要 API Key**。
+   - 如需开启真实 VLM 多模态自愈，仅在终端 `export`（**严禁写入代码或提交 Git**）：
+     ```bash
+     export OPENAI_API_KEY="your_key"
+     export VLM_BASE_URL="https://dashscope.aliyuncs.com/compatible-mode/v1"
+     export VLM_MODEL="qwen3-vl-plus"
+     ```
 
-```bash
-ls -l /workspace/assets/unitree_ros/robots/g1_d_description/g1_d_with_dex1_1.urdf
-find /workspace/assets/unitree_ros/robots/g1_d_description -name '*.STL' -o -name '*.stl' | wc -l   # 应为 71
-ls -l /workspace/Tasks/humanoid/h-map/examples/lab_3x6/assets/scenes/lab_shop.usda
-python -c "from runtime.config import load_robot_config; load_robot_config(require_assets=True); print('assets ok')"
-```
+### Step 4：运行 30 秒 GPU 冒烟与物理体检（必跑！）
 
-#### Step 5 — 跑 30 秒严格 GPU 冒烟
-
-```bash
-bash scripts/smoke_test_gpu.sh --gpus 1 --num-envs 4
-```
-
-该脚本会强制：
-
-- `torch.cuda.is_available() == True`
-- `import isaaclab` 成功
-- 可见 GPU 数 `>= --gpus`
-- 真实 Isaac 4-env reset + 20 步物理静置 + Clean Reset `|f_ee| < 1.0 N` + 10 步物理步进
-- 4-env、`--env-backend isaac --headless --no-video` 的训练步
-- 任一失败立即 `exit 2`，**不会**回退 CPU/BaseTaskEnv。
-
-#### Step 6 — 跑全量流水线并回传
-
-远端的真实 runtime 需要实现 `ISAAC_RUNTIME` 工厂。约定为：
-
-```text
-# 内置工厂：runtime.isaac_runtime:build_runtime
-factory() -> (
-    Supervisor, BaseRobot, StationServices, QualityOracle,
-    force_injector,  # 25 N / 100 N 真实接触力注入，返回 SafetyDecision
-    fault_injector,  # product_dropped 等物理故障注入，fault_injector(kind, count)
-)
-```
-
-内置工厂从环境变量加载实验室内核，必须提供：
+**切勿跳过此步直接全量训练！**
 
 ```bash
-export EGG_WAFFLE_ENV_FACTORY="your_isaac_module:build_env"
-export EGG_WAFFLE_ANNOUNCE_CALLBACK="your_station_module:announce"
-export EGG_WAFFLE_COMPLETE_CALLBACK="your_station_module:complete"
-export EGG_WAFFLE_DISPOSE_CALLBACK="your_station_module:dispose"
-export EGG_WAFFLE_IMAGE_PROVIDER="your_camera_module:capture"
-# Gate 2 必需：
-export EGG_WAFFLE_FORCE_INJECTOR="your_test_module:inject_force"
-export EGG_WAFFLE_FAULT_INJECTOR="your_test_module:inject_fault"
+bash scripts/smoke_test_gpu.sh
 ```
+脚本将强制检查 CUDA、`isaaclab`、GPU 数量，并以 `--env-backend isaac --headless --no-video` 拉起 4 个真实 Isaac 环境执行 `reset` + 20 步物理静置（校验真实重力开启且 `|f_ee| < 1.0 N`）+ 10 步物理步进。
+> **止损规则**：若冒烟报错（非零退出），**请立即停手**，将完整终端报错发回维护者排查。
 
-其中 `Supervisor` 应使用 `Supervisor.for_isaac(...)` 构建，Stage 2/3/4 使用 `PolicyRunner` 加载训练后的 ONNX。`force_injector`/`fault_injector` 是 `gpu_isaac` Gate 2 的硬性要求，不能用 Mock 代替。
+### Step 5：一键启动全自动多卡训练、串联微调与验收管线
+
+冒烟通过后，按服务器实际空闲的 GPU 编号启动（以 5 卡 `0,1,2,3,4` 为例；单卡传 `--gpus 0`）：
 
 ```bash
-export ISAAC_RUNTIME="runtime.isaac_runtime:build_runtime"
-bash scripts/run_remote_pipeline.sh --gpus 5 --isaac-runtime "$ISAAC_RUNTIME"
+bash scripts/run_remote_pipeline.sh --gpus 0,1,2,3,4
 ```
 
-流水线顺序：
-
-1. 严格 30 s GPU 冒烟；
-2. 5 个技能训练（默认一个技能一张 GPU）；
-3. Phase 2 `handoff_buffer.npz` 串联微调；
-4. **`eval_gates.py --mode gpu_isaac`**；
-5. 仅当 `gate_report.json.passed` 且 `release_eligible=true` 时才打包；
-6. 回传 `release_bundle.tar.gz`。
-
-回传后核对：
-
-```bash
-tar -tzf release_bundle.tar.gz | head
-tar -xOf release_bundle.tar.gz artifacts/acceptance/gate_report.json | \
-  python -c "import json,sys; r=json.load(sys.stdin); assert r['passed'] and r['mode']=='gpu_isaac'"
-sha256sum release_bundle.tar.gz
-```
+脚本自动顺序执行 4 个阶段：
+1. **Phase 1 并行预训练**：5 个核心操作技能（`S1-1: grasp_carry_cup`、`S1-2: pour_and_return`、`S1-3: bimanual_flip`、`S1-4: demold_waffle`、`S1-5: bimanual_box_pack`）并导出 `ONNX` + `policy_meta.json`。
+2. **Phase 2 串联交接微调（`train/finetune_chained.py`）**：采集上游终态池 `handoff_buffer.npz` 微调下游，消除策略拼接断层。
+3. **Phase 3 严格 `gpu_isaac` Gate 1–3 验收（`eval/eval_gates.py`）**：真实加载训练出的 `policy.onnx` 验收单技能扰动、安全反射与端到端全流程（仅 `gpu_isaac` 全绿且 `release_eligible=true` 才允许打包）。
+4. **Phase 4 离线 3D 出片与打包**：调用 `eval/render_offline_mp4.py` 离线渲染验收视频，并打包全部产物。
 
 ---
 
-## 5. 训练与导出
+## 五、跑完后需要回传的交付物
 
-### 5.1 严格后端
+请核对并回传打包好的 `release_bundle.tar.gz`，确认包含：
+- [ ] **5 个部署权重包**：`S1-1` ~ `S1-5` 各自的 `policy.onnx` + `policy_meta.json`
+- [ ] **定量验收报告**：`gate_report.json`（`mode=gpu_isaac`、`release_eligible=true`、Gate 1–3 全 `PASS`）及训练日志
+- [ ] **离线验收视频**：`eval/render_offline_mp4.py` 导出的 MP4（或 PNG 序列）
+- [ ] **大脑与恢复轨迹**：`paeb_trace.jsonl`
 
-```bash
-# 真实 G1-D / Isaac（远端唯一发布路径）
-python -m train.train_skill \
-  --skill "S1-1:grasp_carry_cup" \
-  --env-backend isaac --headless --no-video \
-  --total-steps 2000000 --num-envs 64
-
-# 仅本地 CPU 调试；显式选择 mock，不是静默 fallback
-python -m train.train_skill \
-  --skill "S1-1:grasp_carry_cup" \
-  --env-backend mock --total-steps 4096 --num-envs 8
-```
-
-`--env-backend isaac` 缺 CUDA、缺 Isaac Lab、缺任务注册、缺 gravity/Clean Reset 元数据时都会非零退出。
-
-### 5.2 PPO 正确性
-
-- Rollout 使用 `train/ppo.py::RolloutBuffer`，严格执行 **step-before**：`obs/history/privileged/action/logp/value` 在 `env.step()` 前入 buffer。
-- 动作使用 `SquashedNormal`，`log_prob` 带 tanh 变换的 Jacobian，保证采样边界与 logprob 一致。
-- GAE、value bootstrap、DDP 与 `clip_grad_norm` 保持。
-- 训练输出：`policy.onnx + policy_meta.json + policy_state.pt + handoff_buffer.npz`。
-
-### 5.3 Phase 2
-
-```bash
-python -m train.finetune_chained \
-  --handoff artifacts/policies/S1-1_grasp_carry_cup/handoff_buffer.npz \
-  --skill "S1-2:pour_and_return" \
-  --init-from artifacts/policies/S1-1_grasp_carry_cup/policy_state.pt \
-  --env-backend isaac --headless --no-video \
-  --only-success
-```
+> 如中途某阶段 FAIL，无需手动改超参或奖励函数，直接将失败阶段终端日志、`gate_report.json` 和 `paeb_trace.jsonl` 发回即可。
 
 ---
 
-## 6. Gate 验收：CPU Mock 与 GPU Isaac 严格分离
-
-```bash
-# 本地 CPU，仅用于开发；release_eligible=false
-python eval/eval_gates.py --mode cpu_mock --policy-root /tmp/g1d_policies
-
-# 远端发布唯一门控；release_eligible=true
-python eval/eval_gates.py \
-  --mode gpu_isaac \
-  --policy-root artifacts/policies \
-  --isaac-runtime "$ISAAC_RUNTIME"
-```
-
-- Gate 1 **只加载** `policy_root` 下由 `policy_meta.json` 标识的 5 个 `policy.onnx`；绝不新建随机 NumPy 策略。
-- CPU 模式 Gate 2/3 用 Mock；GPU 模式必须提供 Isaac runtime 工厂，并执行真实 Clean Reset、F/T 与订单。
-- `release_eligible=false` 的报告永远不能打包发布。
-
----
-
-## 7. StationServices / QualityOracle
-
-机器人本体只保留物理接口；场站业务被抽出：
-
-```text
-runtime/station_services.py
-├── StationServices
-│   ├── MockStationServices
-│   ├── IsaacStationServices  (需要 announce/complete 回调)
-│   └── RealStationServices   (需要 vendor 回调，fail-closed)
-└── QualityOracle
-    ├── MockQualityOracle
-    ├── IsaacQualityOracle    (image_provider + VLM，禁止无图伪装)
-    └── RealQualityOracle
-```
-
-Supervisor 不再调用 `set_stage/query_quality/call_customer/complete_order` 等 MockRobot 专属方法。Stage 3/4 的品质判定来自 `QualityOracle`。
-
----
-
-## 8. 目录结构
+## 六、仓库目录结构速查
 
 ```text
 egg-waffle-agentic-robot/
-├── configs/
-│   ├── robot_and_station.yaml     # G1-D 19 DoF / lab_shop / 资产路径 / 工艺参数
-│   ├── train_dr.yaml              # num_envs / Isaac 任务 / 域随机化 / 课程
-│   ├── acceptance_criteria.yaml   # 72/63/19 契约与 Gate 阈值
-│   └── brain_config.yaml
-├── hal/
-│   ├── spec.py                    # G1-D 19 DoF 唯一契约
-│   ├── base_robot.py
-│   ├── mock_robot.py
-│   ├── isaac_robot.py             # AppLauncher/Articulation/ContactSensor/Clean Reset
-│   └── real_robot_stub.py
-├── runtime/
-│   ├── types.py
-│   ├── safety_reflex.py
-│   ├── policy_runner.py
-│   ├── primitives.py
-│   ├── vlm_client.py
-│   ├── recovery_memory.py
-│   ├── order_service.py
-│   ├── supervisor.py
-│   ├── station_services.py        # 新：StationServices / QualityOracle
-│   ├── config.py                  # 新：严格 YAML/资产路径加载
-│   ├── isaac_runtime.py           # 新：gpu_isaac runtime 工厂
-│   └── __main__.py
-├── stages/
-│   ├── stage2_fetch/
-│   ├── stage3_cook/
-│   └── stage4_pack/
-├── train/
-│   ├── rma_policy.py
-│   ├── ppo.py                     # 新：RolloutBuffer + SquashedNormal
-│   ├── train_skill.py
-│   ├── finetune_chained.py
-│   ├── env_health_check.py
-│   ├── isaac_smoke.py             # 新：4-env Clean Reset + 10 步
-│   ├── rewards/base_reward.py
-│   ├── envs/base_task_env.py
-│   ├── envs/skill_envs.py
-│   └── envs/isaac_vector_env.py   # 新：严格 Isaac 向量环境
-├── eval/
-│   ├── eval_gates.py              # cpu_mock / gpu_isaac
-│   └── render_offline_mp4.py
-├── scripts/
-│   ├── run_local_ci.sh
-│   ├── smoke_test_gpu.sh
-│   └── run_remote_pipeline.sh
-├── docker/{Dockerfile,README.md}
-├── tests/
-├── requirements.txt
-├── requirements-gpu.txt
-└── README.md
+├── configs/      # 唯一配置源：robot_and_station.yaml (G1-D) / train_dr.yaml / acceptance_criteria.yaml / brain_config.yaml
+├── hal/          # 硬件抽象层与契约源（spec.py, base_robot.py, isaac_robot.py, mock_robot.py, real_robot_stub.py）
+├── train/        # 仅远端 GPU 使用：Asymmetric PPO + RMA、4 层奖励基类、5 技能环境、串联微调、Isaac 冒烟
+├── runtime/      # 仿真评测 & 真机部署共用（零训练框架依赖）：SafetyReflex、ONNX 推理、原语、VLM 护栏、Supervisor
+├── stages/       # Stage 2/3/4 阶段作用域 Sub-Agent（局部 Prompt 与验收门控）
+├── eval/         # Gate 1–3 自动化门控验收与离线 3D 渲染出片
+├── tests/        # 本地纯 CPU 单元测试（28 项）
+├── scripts/      # run_local_ci.sh / smoke_test_gpu.sh / run_remote_pipeline.sh
+└── docker/       # Isaac Lab 2.1.0 / Isaac Sim 5.1.0 CUDA 容器定义
 ```
-
----
-
-## 9. 当前验收
-
-```text
-bash scripts/run_local_ci.sh
-28 passed (local .venv with torch); 27 passed + 1 optional skip on torch-free CPU CI
-LOCAL CPU CI: 100% PASS
-```
-
-新增覆盖：
-
-- G1-D 19 DoF 名称/顺序/切片；
-- MockRobot 不再含 `set_stage/query_quality/call_customer/complete_order`；
-- PPO step-before 缓存；
-- `--env-backend isaac` 缺 CUDA/Isaac 必须非零退出；
-- Gate 1 只从训练产物加载 ONNX；
-- `Torch→ONNX→PolicyRunner`（安装了 torch 时执行）。
-
----
-
-## 10. 安全与接入声明
-
-- 真机 `RealRobotStub` 继续 fail-closed；不能用软件假数据代替 F/T 与安全继电器。
-- 任何 Isaac runtime 缺失、资产缺失、重力未开启、Clean Reset 失败、Gate 未通过，都必须非零退出。
-- 不要把 token、Deploy Key 私钥、API Key 写入仓库或 Docker 镜像；远端使用环境变量/挂载密钥。
-- A100/H100 或新驱动环境统一 `--headless --no-video`；视觉质检需要相机时单独开启 `--no-video=false`，不要用无图 VLM 伪装视觉验收。

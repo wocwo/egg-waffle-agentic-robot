@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # One-click remote pipeline:
 #   strict GPU smoke -> 5 skill trainings -> Phase-2 chained BC -> GPU gates
-#   -> release_bundle.tar.gz only if the GPU gates pass.
+#   -> offline 3D render -> release_bundle.tar.gz only if the GPU gates pass.
 set -Eeuo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -13,14 +13,14 @@ TOTAL_STEPS="${TOTAL_STEPS:-2000000}"
 NUM_ENVS="${NUM_ENVS:-64}"
 ROLLOUT_STEPS="${ROLLOUT_STEPS:-128}"
 FINETUNE_STEPS="${FINETUNE_STEPS:-500}"
-GPUS="${GPUS:-5}"
+GPU_SPEC="${GPUS:-0,1,2,3,4}"
 OUT="${OUT:-artifacts}"
 SKIP_SMOKE="${SKIP_SMOKE:-0}"
 ISAAC_RUNTIME="${ISAAC_RUNTIME:-runtime.isaac_runtime:build_runtime}"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --gpus) GPUS="$2"; shift 2 ;;
+    --gpus) GPU_SPEC="$2"; shift 2 ;;
     --total-steps) TOTAL_STEPS="$2"; shift 2 ;;
     --num-envs) NUM_ENVS="$2"; shift 2 ;;
     --isaac-runtime) ISAAC_RUNTIME="$2"; shift 2 ;;
@@ -28,17 +28,30 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# --gpus accepts a comma-separated physical GPU ID list, e.g. 0,1,2,3,4
+# (single card: --gpus 0). The legacy GPU count is not used here because a
+# visible ID list must be passed through to CUDA_VISIBLE_DEVICES unchanged.
+IFS=',' read -r -a GPU_IDS <<< "$GPU_SPEC"
+GPUS=${#GPU_IDS[@]}
 if (( GPUS < 1 )); then
-  echo "--gpus must be >= 1" >&2
+  echo "--gpus must name at least one GPU" >&2
   exit 2
 fi
+for gpu_id in "${GPU_IDS[@]}"; do
+  if ! [[ "$gpu_id" =~ ^[0-9]+$ ]]; then
+    echo "invalid GPU id: $gpu_id" >&2
+    exit 2
+  fi
+done
 if [[ -z "$ISAAC_RUNTIME" ]]; then
   echo "ERROR: gpu_isaac Gate 2/3 requires --isaac-runtime module:factory" >&2
   echo "Set ISAAC_RUNTIME or pass --isaac-runtime; refusing fake release gate." >&2
   exit 5
 fi
 if [[ "$ISAAC_RUNTIME" == "runtime.isaac_runtime:build_runtime" ]]; then
-  for var in EGG_WAFFLE_ENV_FACTORY EGG_WAFFLE_ANNOUNCE_CALLBACK EGG_WAFFLE_COMPLETE_CALLBACK              EGG_WAFFLE_DISPOSE_CALLBACK EGG_WAFFLE_IMAGE_PROVIDER EGG_WAFFLE_FORCE_INJECTOR              EGG_WAFFLE_FAULT_INJECTOR; do
+  for var in EGG_WAFFLE_ENV_FACTORY EGG_WAFFLE_ANNOUNCE_CALLBACK EGG_WAFFLE_COMPLETE_CALLBACK \
+           EGG_WAFFLE_DISPOSE_CALLBACK EGG_WAFFLE_IMAGE_PROVIDER EGG_WAFFLE_FORCE_INJECTOR \
+           EGG_WAFFLE_FAULT_INJECTOR; do
     if [[ -z "${!var:-}" ]]; then
       echo "ERROR: built-in Isaac runtime missing $var" >&2
       exit 5
@@ -55,6 +68,12 @@ if (( available < GPUS )); then
   echo "ERROR: ${available} GPUs visible, ${GPUS} requested" >&2
   exit 2
 fi
+for gpu_id in "${GPU_IDS[@]}"; do
+  if (( gpu_id >= available )); then
+    echo "ERROR: GPU id ${gpu_id} is outside visible range 0..$((available - 1))" >&2
+    exit 2
+  fi
+done
 "$PYTHON" - <<'PY'
 import torch
 assert torch.cuda.is_available(), "CUDA unavailable"
@@ -88,13 +107,13 @@ trap on_error ERR
 
 echo "=============================================================="
 echo " G1-D remote pipeline"
-echo " steps/skill: $TOTAL_STEPS | envs: $NUM_ENVS | GPUs: $GPUS"
+echo " steps/skill: $TOTAL_STEPS | envs: $NUM_ENVS | GPU IDs: ${GPU_IDS[*]}"
 echo " isaac runtime: $ISAAC_RUNTIME"
 echo "=============================================================="
 
 if [[ "$SKIP_SMOKE" != "1" ]]; then
   echo "[0/5] strict 30s GPU smoke"
-  bash scripts/smoke_test_gpu.sh --gpus "$GPUS" --skill "${SKILLS[0]}" --num-envs 4 \
+  GPU="${GPU_IDS[0]}" bash scripts/smoke_test_gpu.sh --gpus "$GPUS" --skill "${SKILLS[0]}" --num-envs 4 \
     2>&1 | tee "$OUT/logs/smoke.log"
 else
   echo "[0/5] smoke skipped by SKIP_SMOKE=1 (not release-safe)"
@@ -105,7 +124,7 @@ if (( GPUS >= 5 )); then
   pids=()
   for i in "${!SKILLS[@]}"; do
     skill="${SKILLS[$i]}"
-    gpu="$i"
+    gpu="${GPU_IDS[$i]}"
     log="$OUT/logs/train_${DIRS[$i]}.log"
     echo "  skill ${SKILLS[$i]} -> CUDA_VISIBLE_DEVICES=$gpu"
     CUDA_VISIBLE_DEVICES="$gpu" "$PYTHON" -m train.train_skill \
@@ -134,7 +153,7 @@ else
   # Single-card / few-card fallback: sequential skills, no OOM race.
   for i in "${!SKILLS[@]}"; do
     skill="${SKILLS[$i]}"
-    gpu=$(( i % GPUS ))
+    gpu="${GPU_IDS[$(( i % GPUS ))]}"
     log="$OUT/logs/train_${DIRS[$i]}.log"
     echo "  skill ${SKILLS[$i]} -> CUDA_VISIBLE_DEVICES=$gpu (sequential, ${GPUS} GPU(s))"
     CUDA_VISIBLE_DEVICES="$gpu" "$PYTHON" -m train.train_skill \
@@ -183,7 +202,10 @@ if not r.get("passed") or not r.get("release_eligible"):
 print("GPU GATES: PASS")
 PY
 
-echo "[4/5] package release bundle"
+echo "[4/5] offline 3D render + package release bundle"
+mkdir -p "$OUT/offline"
+"$PYTHON" eval/render_offline_mp4.py --output "$OUT/offline/preview.mp4" --frames 96 --fps 24 \
+  2>&1 | tee "$OUT/logs/render_offline.log"
 BUNDLE="$ROOT/release_bundle.tar.gz"
 rm -f "$BUNDLE"
 "$PYTHON" - "$OUT" "$BUNDLE" <<'PY'
@@ -219,6 +241,6 @@ PY
 tar -czf "$BUNDLE" \
   README.md requirements.txt requirements-gpu.txt pyproject.toml \
   configs hal runtime stages train eval scripts docker \
-  "$OUT/policies" "$OUT/chained" "$OUT/acceptance" "$OUT/release_manifest.json"
+  "$OUT/policies" "$OUT/chained" "$OUT/acceptance" "$OUT/offline" "$OUT/release_manifest.json"
 echo "RELEASE BUNDLE: $BUNDLE ($(du -h "$BUNDLE" | cut -f1))"
 echo "REMOTE PIPELINE: PASS"

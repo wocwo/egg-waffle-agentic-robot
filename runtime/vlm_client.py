@@ -15,6 +15,7 @@ from __future__ import annotations
 import base64
 import json
 import math
+import os
 import queue
 import threading
 import time
@@ -249,6 +250,13 @@ class VLMClient:
         if self.brain_mode not in {"rule", "vlm", "hybrid"}:
             raise ValueError("brain_mode must be rule, vlm or hybrid")
         self.primary = dict(self.config.get("primary", {}) or {})
+        # Deployment-friendly overrides documented in README.
+        if os.environ.get("VLM_BASE_URL"):
+            self.primary["base_url"] = os.environ["VLM_BASE_URL"]
+        if os.environ.get("VLM_MODEL"):
+            self.primary["model"] = os.environ["VLM_MODEL"]
+        if os.environ.get("OPENAI_API_KEY") and not os.environ.get(str(self.primary.get("api_key_env", ""))):
+            self.primary["api_key_env"] = "OPENAI_API_KEY"
         self.fallback_cfg = dict(self.config.get("fallback", {}) or {})
         self.transport = transport
         self.fallback = fallback or FallbackReasoner()
@@ -361,8 +369,6 @@ class VLMClient:
 
     def _http_transport(self, payload: dict[str, Any]) -> Any:
         key_env = str(self.primary.get("api_key_env", "DASHSCOPE_API_KEY"))
-        import os
-
         api_key = os.environ.get(key_env, "")
         base_url = str(self.primary.get("base_url", "")).rstrip("/")
         if not api_key or not base_url:
