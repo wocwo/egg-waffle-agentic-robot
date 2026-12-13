@@ -91,7 +91,6 @@ class IsaacLabRobot(BaseRobot):
             self.env = self.env_factory(
                 app=self._app,
                 config=self.config,
-                assets_root=resolve_asset_path(self.config["robot"]["urdf_path"], self.config).parent,
                 headless=self.headless,
                 no_video=self.no_video,
             )

@@ -7,14 +7,13 @@ constructor raises and the process exits non-zero.
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
 from hal import spec
-from runtime.config import ConfigError, load_robot_config, load_train_config
+from runtime.config import load_robot_config, load_train_config
 
 
 class IsaacBackendError(RuntimeError):
@@ -59,54 +58,23 @@ class IsaacVectorEnv:
         headless: bool = True,
         no_video: bool = True,
     ) -> None:
-        try:
-            import torch
-        except Exception as exc:
-            raise IsaacBackendError("PyTorch is not installed") from exc
-        if not torch.cuda.is_available():
-            raise IsaacBackendError("torch.cuda.is_available() is False; refusing CPU fallback")
-        try:
-            import isaaclab  # noqa: F401
-        except Exception as exc:
-            raise IsaacBackendError("isaaclab is not installed") from exc
-        try:
-            import gymnasium as gym
-        except Exception as exc:
-            raise IsaacBackendError("gymnasium is required for Isaac task wrapping") from exc
-        try:
-            from isaaclab.app import AppLauncher
-        except Exception as exc:
-            raise IsaacBackendError("isaaclab.app.AppLauncher is unavailable") from exc
-
         self.skill_id = skill_id
         self.num_envs = int(num_envs)
         self.headless = bool(headless)
         self.no_video = bool(no_video)
+        from train.envs.isaac_g1d_factory import make_isaac_g1d_env
+
+        self.env = make_isaac_g1d_env(
+            skill_id=skill_id,
+            num_envs=self.num_envs,
+            seed=seed,
+            headless=self.headless,
+            no_video=self.no_video,
+            robot_config_path=robot_config_path,
+            train_config_path=train_config_path,
+        )
         self.train_config = load_train_config(train_config_path)
         self.robot_config = load_robot_config(robot_config_path, require_assets=False)
-        task_id = os.environ.get("EGG_WAFFLE_ISAAC_TASK") or str(self.train_config["isaac"]["task_id"])
-        self._app_launcher = AppLauncher(
-            {"headless": self.headless, "enable_cameras": not self.no_video}
-        )
-        self._app = self._app_launcher.app
-        try:
-            self.env = gym.make(
-                task_id,
-                num_envs=self.num_envs,
-                seed=int(seed),
-                skill=skill_id,
-                headless=self.headless,
-                no_video=self.no_video,
-                scene_usd=str(self.train_config["isaac"]["scene_usd"]),
-                robot_urdf=str(self.train_config["isaac"]["robot_urdf"]),
-                default_station=str(self.train_config["isaac"].get("default_station", "E1")),
-                domain_randomization=self.train_config.get("domain_randomization", {}),
-                curriculum=self.train_config.get("curriculum", {}),
-            )
-        except Exception as exc:
-            raise IsaacBackendError(
-                f"failed to create Isaac task {task_id!r}; register the G1-D lab_shop task first: {exc}"
-            ) from exc
         self.histories = np.stack([spec.zero_history() for _ in range(self.num_envs)]).astype(np.float32)
         self.obs = np.zeros((self.num_envs, spec.OBS_DIM), dtype=np.float32)
         self._priv = np.zeros((self.num_envs, spec.CRITIC_PRIVILEGED_DIM), dtype=np.float32)
@@ -214,10 +182,4 @@ class IsaacVectorEnv:
         return self.obs.copy(), rewards, dones, infos
 
     def close(self) -> None:
-        try:
-            self.env.close()
-        finally:
-            try:
-                self._app.close()
-            except Exception:
-                pass
+        self.env.close()

@@ -48,16 +48,6 @@ if [[ -z "$ISAAC_RUNTIME" ]]; then
   echo "Set ISAAC_RUNTIME or pass --isaac-runtime; refusing fake release gate." >&2
   exit 5
 fi
-if [[ "$ISAAC_RUNTIME" == "runtime.isaac_runtime:build_runtime" ]]; then
-  for var in EGG_WAFFLE_ENV_FACTORY EGG_WAFFLE_ANNOUNCE_CALLBACK EGG_WAFFLE_COMPLETE_CALLBACK \
-           EGG_WAFFLE_DISPOSE_CALLBACK EGG_WAFFLE_IMAGE_PROVIDER EGG_WAFFLE_FORCE_INJECTOR \
-           EGG_WAFFLE_FAULT_INJECTOR; do
-    if [[ -z "${!var:-}" ]]; then
-      echo "ERROR: built-in Isaac runtime missing $var" >&2
-      exit 5
-    fi
-  done
-fi
 
 if ! command -v nvidia-smi >/dev/null 2>&1; then
   echo "ERROR: nvidia-smi missing; remote pipeline is GPU-only" >&2

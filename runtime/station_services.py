@@ -277,5 +277,42 @@ class IsaacQualityOracle(QualityOracle):
         )
 
 
+class SimulationQualityOracle(QualityOracle):
+    """Zero-camera quality oracle using simulator ground truth.
+
+    This is the default for ``no_video=True``: no RTX camera is created, and
+    quality flags/completeness are read from the task's simulator metadata.
+    It is explicitly a simulation oracle, never a real-camera substitute.
+    """
+
+    def __init__(self, *, default_completeness: float = 1.0, pass_threshold: float = 0.95) -> None:
+        self.default_completeness = float(default_completeness)
+        self.pass_threshold = float(pass_threshold)
+        self.history: list[QualityReport] = []
+
+    def inspect(
+        self,
+        *,
+        order_id: str,
+        stage: int,
+        robot: BaseRobot,
+        world: WorldState,
+        images: dict[str, Any] | None = None,
+    ) -> QualityReport:
+        sensors = world.sensors or {}
+        raw_flags = sensors.get("quality_flags") or world.quality_flags or []
+        flags = [str(v) for v in raw_flags]
+        completeness = float(sensors.get("completeness", self.default_completeness))
+        report = QualityReport(
+            flags=flags,
+            completeness=max(0.0, min(1.0, completeness)),
+            confidence=1.0,
+            source="simulation_ground_truth",
+            evidence={"order_id": order_id, "stage": stage, "no_video": True},
+        )
+        self.history.append(report)
+        return report
+
+
 class RealQualityOracle(IsaacQualityOracle):
     """Real camera + VLM quality oracle; same strict input contract."""

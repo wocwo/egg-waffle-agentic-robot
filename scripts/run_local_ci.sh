@@ -69,6 +69,7 @@ set +e
   tests/test_vlm_guardrails.py \
   tests/test_contract_and_backend.py \
   tests/test_gate1_trained_onnx.py \
+  tests/test_isaac_defaults.py \
   --junitxml="$ART/pytest.xml" \
   --durations=10 \
   2>&1 | tee "$ART/pytest.log"

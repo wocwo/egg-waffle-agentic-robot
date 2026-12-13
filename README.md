@@ -30,52 +30,29 @@
 
 ---
 
-## 二、软件环境下载与安装（二选一）
+## 二、软件环境准备（优先复用现有 Isaac Sim 5.1.0 + Isaac Lab）
 
-### 方式 A：Docker 官方镜像部署（强烈推荐，零依赖冲突）
+### 方式 A：复用原机已装好的 Isaac Sim 5.1.0 + Isaac Lab（默认/推荐）
 
-需宿主机已安装 `Docker` 与 `nvidia-container-toolkit`，直接拉取官方 Isaac Sim 5.1.0 镜像（或基于仓库内 `docker/Dockerfile` 构建）：
-
-```bash
-# 1. 拉取官方 Isaac Sim 5.1.0 基础镜像（约 15 GB）
-docker pull nvcr.io/nvidia/isaac-sim:5.1.0
-
-# 2. 启动容器并挂载工作区与资产目录（将 /path/to/workspace 替换为服务器实际路径）
-docker run --name egg-waffle-gpu -it --gpus all --network=host \
-  -e "ACCEPT_EULA=Y" -e "PRIVACY_CONSENT=Y" \
-  -v /path/to/workspace:/workspace \
-  nvcr.io/nvidia/isaac-sim:5.1.0 bash
-
-# 3. 进入容器后安装 Isaac Lab（2.1.0 对应版本）
-cd /workspace
-git clone https://github.com/isaac-sim/IsaacLab.git
-cd IsaacLab && ./isaaclab.sh --install
-
-# 4. 安装本项目 GPU 训练、ONNX 推理与离线 3D 渲染依赖
-/isaac-sim/python.sh -m pip install \
-  onnx onnxruntime-gpu gymnasium trimesh "imageio[ffmpeg]" pyyaml scipy pytest tensorboard openai
-```
-
-### 方式 B：宿主机 Conda 裸装（无 Docker 权限时使用）
+**无需重装 Docker、无需重装 Isaac Sim、无需重装 Isaac Lab。** 直接激活原项目已验证的 Isaac Lab Python 环境，仅补装本项目轻量推理/评测依赖：
 
 ```bash
-# 1. 创建 Python 3.10 环境
-conda create -n egg_waffle python=3.10 -y
-conda activate egg_waffle
+# 1. 激活原项目已经能跑 Isaac Lab 的 Python 环境
+conda activate <your-existing-isaaclab-env>
 
-# 2. 安装 PyTorch（CUDA 12.x）
-pip install torch==2.5.1 torchvision==0.20.1 --index-url https://download.pytorch.org/whl/cu121
+# 2. 克隆本项目（Public HTTPS）
+git clone https://github.com/wocwo/egg-waffle-agentic-robot.git
+cd egg-waffle-agentic-robot
 
-# 3. 通过 pip 安装 Isaac Sim 5.1.0
-pip install "isaacsim[all,extscache]==5.1.0" --extra-index-url https://pypi.nvidia.com
-
-# 4. 拉取并安装 Isaac Lab
-git clone https://github.com/isaac-sim/IsaacLab.git
-cd IsaacLab && ./isaaclab.sh --install
-
-# 5. 安装项目依赖（也可在克隆本项目后执行 requirements*.txt）
-pip install onnx onnxruntime-gpu gymnasium trimesh "imageio[ffmpeg]" pyyaml scipy pytest tensorboard openai
+# 3. 仅补装轻量推理/评测/渲染依赖
+pip install -r requirements.txt   onnx onnxruntime-gpu trimesh "imageio[ffmpeg]" pyyaml scipy pytest tensorboard openai
 ```
+
+默认已内置：
+- `train/envs/isaac_g1d_factory.py::make_isaac_g1d_env` 默认 G1-D 场景工厂；
+- `runtime/isaac_default_callbacks.py` 默认叫号/消单/废品清理、仿真质量门控、外力/故障注入；
+- 默认 `no_video=True`，**不初始化 RTX Camera / Replicator**，训练与评测走 `--headless --no-video` + 离线 3D 网格渲染，天然规避 Driver `595.80` 等高版本驱动的无头 RTX 渲染崩溃；
+- 默认资产路径复用原机 G1-D URDF（71 STL）与 `lab_shop.usda`，路径不同时只需设 `EGG_WAFFLE_ASSETS_ROOT`，无需改代码。
 
 ### 安装后 10 秒环境校验（必须看到 `ALL ENV CHECKS PASSED!`）
 
@@ -88,6 +65,53 @@ print('GPUs:', torch.cuda.device_count(), [torch.cuda.get_device_name(i) for i i
 print('ONNXRuntime providers:', onnxruntime.get_available_providers())
 print('ALL ENV CHECKS PASSED!')
 "
+```
+
+### 方式 B：全新 Conda 裸装（仅当原环境不存在时）
+
+```bash
+# 1. 创建 Python 3.10 环境
+conda create -n egg_waffle python=3.10 -y
+conda activate egg_waffle
+
+# 2. 安装 PyTorch（CUDA 12.x）
+pip install torch==2.5.1 torchvision==0.20.1 --index-url https://download.pytorch.org/whl/cu121
+
+# 3. 通过 pip 安装 Isaac Sim 5.1.0
+pip install "isaacsim[all,extscache]==5.1.0" --extra-index-url https://pypi.nvidia.com
+
+# 4. 拉取并安装 Isaac Lab 2.1.0
+git clone https://github.com/isaac-sim/IsaacLab.git
+cd IsaacLab && ./isaaclab.sh --install
+
+# 5. 安装项目依赖
+pip install -r requirements.txt   onnx onnxruntime-gpu trimesh "imageio[ffmpeg]" pyyaml scipy pytest tensorboard openai
+```
+
+### 方式 C：Docker 官方镜像（备用参考方案，不是默认路径）
+
+仅在宿主机无法复用现有 Isaac 环境时使用。仓库 `docker/Dockerfile` 作为备用定义保留：
+
+```bash
+# 官方 Isaac Sim 5.1.0 镜像（约 15 GB）
+docker pull nvcr.io/nvidia/isaac-sim:5.1.0
+
+docker run --name egg-waffle-gpu -it --gpus all --network=host \
+  -e "ACCEPT_EULA=Y" -e "PRIVACY_CONSENT=Y" \
+  -v /path/to/workspace:/workspace \
+  nvcr.io/nvidia/isaac-sim:5.1.0 bash
+
+# 容器内安装 Isaac Lab 2.1.0 与项目依赖
+cd /workspace && git clone https://github.com/isaac-sim/IsaacLab.git
+cd IsaacLab && ./isaaclab.sh --install
+cd /workspace/egg-waffle-agentic-robot
+pip install -r requirements.txt -r requirements-gpu.txt -r requirements-render.txt
+```
+
+也可直接构建仓库备用镜像：
+
+```bash
+docker build -f docker/Dockerfile -t egg-waffle-g1d:isaac5.1 .
 ```
 
 ---
@@ -114,7 +138,7 @@ export EGG_WAFFLE_ASSETS_ROOT="/your/actual/assets/root"
 
 ### Step 1：公开 HTTPS 克隆并安装依赖
 
-本仓库为 **Public** 公开仓库，无需 SSH 公钥、Deploy key 或 GitHub 登录；直接使用公开 HTTPS 克隆：
+本仓库为 **Public** 公开仓库，直接使用公开 HTTPS 克隆：
 
 ```bash
 git clone https://github.com/wocwo/egg-waffle-agentic-robot.git
@@ -127,23 +151,30 @@ pip install -r requirements.txt -r requirements-gpu.txt -r requirements-render.t
 ```bash
 bash scripts/run_local_ci.sh
 ```
-**预期结果**：输出 `tests=28 passed=28 ... LOCAL CPU CI: 100% PASS`（此步仅验证契约与 Mock 逻辑，CPU Gate 默认标记 `release_eligible=false`）。
+**预期结果**：输出 `tests=34 passed=34 ... LOCAL CPU CI: 100% PASS`（此步仅验证契约与 Mock 逻辑，CPU Gate 默认标记 `release_eligible=false`）。
 
-### Step 3：配置 GPU 运行时回调与可选 VLM 环境变量
+### Step 3：直接运行（默认已内置，无需回调环境变量）
 
-1. **Isaac 环境与评测钩子**（`smoke_test_gpu.sh` 与 `gpu_isaac` Gate 强制校验，缺失会直接报错退出以防假绿灯）：
-   - `EGG_WAFFLE_ENV_FACTORY`：真实 Isaac Lab G1-D 环境构建函数路径（如 `pkg.module:make_env`）
-   - `EGG_WAFFLE_ANNOUNCE_CALLBACK` / `EGG_WAFFLE_COMPLETE_CALLBACK` / `EGG_WAFFLE_DISPOSE_CALLBACK`
-   - `EGG_WAFFLE_IMAGE_PROVIDER`
-   - `EGG_WAFFLE_FORCE_INJECTOR` / `EGG_WAFFLE_FAULT_INJECTOR`（Gate 2 异常注入必需）
-2. **VLM / LLM API Key（仅 `hybrid` / `vlm` 模式需要）**：
-   - 默认训练与离线验收使用 `--brain_mode rule`，**不需要 API Key**。
-   - 如需开启真实 VLM 多模态自愈，仅在终端 `export`（**严禁写入代码或提交 Git**）：
-     ```bash
-     export OPENAI_API_KEY="your_key"
-     export VLM_BASE_URL="https://dashscope.aliyuncs.com/compatible-mode/v1"
-     export VLM_MODEL="qwen3-vl-plus"
-     ```
+默认路径已经内置，**不需要设置任何 `EGG_WAFFLE_*` 回调变量**：
+
+- 默认场景工厂：`train/envs/isaac_g1d_factory.py::make_isaac_g1d_env`
+- 默认场站回调：`runtime/isaac_default_callbacks.py`（叫号、消单、废品清理复位）
+- 默认质量门控：仿真真值 `SimulationQualityOracle`（`no_video` 下不依赖 RTX 相机）
+- 默认 Gate 2 注入器：真实任务外力/故障 hook 的封装，缺失时直接报错，不回退 Mock
+
+只有路径与模型需要覆盖时才设变量：
+
+```bash
+# 资产路径不同才需要
+export EGG_WAFFLE_ASSETS_ROOT="/your/actual/assets/root"
+
+# 可选：接入真实 VLM 多模态自愈时才需要
+export OPENAI_API_KEY="your_key"
+export VLM_BASE_URL="https://dashscope.aliyuncs.com/compatible-mode/v1"
+export VLM_MODEL="qwen3-vl-plus"
+```
+
+> `run_local_ci.sh` 的预期输出为 `tests=34 passed=34 ... LOCAL CPU CI: 100% PASS`（默认 19 DoF 契约 + Mock 验收，`release_eligible=false`）。
 
 ### Step 4：运行 30 秒 GPU 冒烟与物理体检（必跑！）
 
@@ -189,11 +220,11 @@ bash scripts/run_remote_pipeline.sh --gpus 0,1,2,3,4
 egg-waffle-agentic-robot/
 ├── configs/      # 唯一配置源：robot_and_station.yaml (G1-D) / train_dr.yaml / acceptance_criteria.yaml / brain_config.yaml
 ├── hal/          # 硬件抽象层与契约源（spec.py, base_robot.py, isaac_robot.py, mock_robot.py, real_robot_stub.py）
-├── train/        # 仅远端 GPU 使用：Asymmetric PPO + RMA、4 层奖励基类、5 技能环境、串联微调、Isaac 冒烟
-├── runtime/      # 仿真评测 & 真机部署共用（零训练框架依赖）：SafetyReflex、ONNX 推理、原语、VLM 护栏、Supervisor
+├── train/        # 仅远端 GPU 使用：Asymmetric PPO + RMA、4 层奖励基类、5 技能环境、串联微调、Isaac 冒烟、默认 G1-D 工厂
+├── runtime/      # 仿真评测 & 真机部署共用（零训练框架依赖）：SafetyReflex、ONNX 推理、原语、VLM 护栏、Supervisor、默认回调
 ├── stages/       # Stage 2/3/4 阶段作用域 Sub-Agent（局部 Prompt 与验收门控）
 ├── eval/         # Gate 1–3 自动化门控验收与离线 3D 渲染出片
-├── tests/        # 本地纯 CPU 单元测试（28 项）
+├── tests/        # 本地纯 CPU 单元测试（34 项）
 ├── scripts/      # run_local_ci.sh / smoke_test_gpu.sh / run_remote_pipeline.sh
 └── docker/       # Isaac Lab 2.1.0 / Isaac Sim 5.1.0 CUDA 容器定义
 ```

@@ -57,7 +57,7 @@ class GateConfig:
     mode: str = "cpu_mock"
     policy_root: Path = Path("artifacts/policies")
     output_dir: Path = Path("artifacts/acceptance")
-    isaac_runtime: str | None = None
+    isaac_runtime: str | None = "runtime.isaac_runtime:build_runtime"
     acceptance_path: Path = Path("configs/acceptance_criteria.yaml")
 
 
@@ -340,7 +340,7 @@ def main() -> None:
     parser.add_argument("--mode", choices=["cpu_mock", "gpu_isaac"], required=True)
     parser.add_argument("--policy-root", default="artifacts/policies")
     parser.add_argument("--output-dir", default="artifacts/acceptance")
-    parser.add_argument("--isaac-runtime", default=None)
+    parser.add_argument("--isaac-runtime", default="runtime.isaac_runtime:build_runtime")
     parser.add_argument("--acceptance-config", default="configs/acceptance_criteria.yaml")
     args = parser.parse_args()
     config = GateConfig(
