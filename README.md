@@ -127,10 +127,18 @@ docker build -f docker/Dockerfile -t egg-waffle-g1d:isaac5.1 .
    - 默认路径：`/workspace/Tasks/humanoid/h-map/examples/lab_3x6/assets/scenes/lab_shop.usda`
    - 包含 `E1 / E2` 鸡蛋仔炉、`W1–W3` 华夫炉（`/Model/Base` 与 `/Model/Lid`）、`ServingCounter_01`、`SauceBottles_01`、`CoolingRack_01` 等工位资产。
 
+仓库内也提供了打包好的资产：`assets/assets_g1d_labshop.tar.gz`（21 MB，含 G1-D URDF + 71 STL + `lab_shop.usda`）。解压到 `/workspace`：
+
+```bash
+tar -xzf assets/assets_g1d_labshop.tar.gz -C /workspace
+```
+
 如资产位于其他路径，运行前先导出：
 ```bash
 export EGG_WAFFLE_ASSETS_ROOT="/your/actual/assets/root"
 ```
+
+资产包说明与 SHA256：[assets/README.md](assets/README.md)
 
 ---
 
