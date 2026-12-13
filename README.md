@@ -112,19 +112,12 @@ export EGG_WAFFLE_ASSETS_ROOT="/your/actual/assets/root"
 
 ## 四、拿到代码后的完整执行步骤（按序推进）
 
-### Step 1：配置私有仓库权限并拉取代码
+### Step 1：公开 HTTPS 克隆并安装依赖
 
-本仓库为 **Private** 私有仓库。请在 GPU 服务器上生成 SSH 密钥，并将公钥发给仓库维护者添加到 GitHub **Deploy keys**：
-
-```bash
-ssh-keygen -t ed25519 -C "gpu-server-egg-waffle"
-cat ~/.ssh/id_ed25519.pub
-```
-
-添加完成后拉取代码并补齐依赖：
+本仓库为 **Public** 公开仓库，无需 SSH 公钥、Deploy key 或 GitHub 登录；直接使用公开 HTTPS 克隆：
 
 ```bash
-git clone git@github.com:wocwo/egg-waffle-agentic-robot.git
+git clone https://github.com/wocwo/egg-waffle-agentic-robot.git
 cd egg-waffle-agentic-robot
 pip install -r requirements.txt -r requirements-gpu.txt -r requirements-render.txt
 ```
